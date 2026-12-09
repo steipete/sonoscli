@@ -672,6 +672,22 @@ func TestSceneApplyOnlyKeepsGroup(t *testing.T) {
 			t.Fatalf("other room changed: %+v", b)
 		}
 	})
+
+	t.Run("absent coordinator", func(t *testing.T) {
+		savedName := top.ByName
+		savedIP := top.ByIP
+		top.ByName = map[string]sonos.Member{"B": savedName["B"]}
+		top.ByIP = map[string]sonos.Member{"192.168.1.11": savedIP["192.168.1.11"]}
+		t.Cleanup(func() {
+			top.ByName = savedName
+			top.ByIP = savedIP
+		})
+		speakers := run(t, []string{"apply", "Work", "--only", "B"})
+		b := speakers["192.168.1.11"]
+		if b.joinCalls != 0 {
+			t.Fatalf("joined absent coordinator, calls %d uuid %q", b.joinCalls, b.joinUUID)
+		}
+	})
 }
 
 func firstVolume(scene scenes.Scene) int {

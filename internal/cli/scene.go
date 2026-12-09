@@ -416,6 +416,9 @@ func applySceneOnlyGroup(ctx context.Context, timeout time.Duration, scene scene
 	if memberIP == "" {
 		return nil
 	}
+	if !isVisible(memberGroup.CoordinatorUUID) {
+		return nil
+	}
 	return newSceneSpeakerClient(memberIP, timeout).JoinGroup(ctx, memberGroup.CoordinatorUUID)
 }
 

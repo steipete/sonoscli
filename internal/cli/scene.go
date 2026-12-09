@@ -265,12 +265,14 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 				}
 			}
 
+			onlyName := strings.TrimSpace(only)
+			var onlyUUID string
 			// Optional filter: apply only to one room UUID (resolved by name).
-			if strings.TrimSpace(only) != "" {
-				mem, ok := top.FindByName(only)
+			if onlyName != "" {
+				mem, ok := top.FindByName(onlyName)
 				if !ok {
 					for k, v := range top.ByName {
-						if strings.EqualFold(k, only) {
+						if strings.EqualFold(k, onlyName) {
 							mem = v
 							ok = true
 							break
@@ -278,70 +280,75 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 					}
 				}
 				if !ok || mem.UUID == "" {
-					return errors.New("speaker not found for --only: " + only)
+					return errors.New("speaker not found for --only: " + onlyName)
 				}
+				onlyUUID = mem.UUID
 				for k := range involved {
 					involved[k] = false
 				}
 				involved[mem.UUID] = mem.IsVisible
 			}
 
-			// Step 1: ungroup all involved devices.
-			for _, dev := range scene.Devices {
-				if !involved[dev.UUID] || !isVisible(dev.UUID) {
-					continue
-				}
-				ip := uuidToIP[dev.UUID]
-				if ip == "" {
-					ip = dev.IP
-				}
-				if ip == "" {
-					continue
-				}
-				if err := newSceneSpeakerClient(ip, flags.Timeout).LeaveGroup(cmd.Context()); err != nil {
-					return fmt.Errorf("leave group for %s: %w", dev.Name, err)
-				}
-			}
-
-			// Step 2: rebuild groups.
-			for _, g := range scene.Groups {
-				if g.CoordinatorUUID == "" || !involved[g.CoordinatorUUID] {
-					continue
-				}
-				coordIP := uuidToIP[g.CoordinatorUUID]
-				if coordIP == "" {
-					// Try to find stored coord IP via devices list.
-					for _, d := range scene.Devices {
-						if d.UUID == g.CoordinatorUUID {
-							coordIP = d.IP
-							break
-						}
-					}
-				}
-				if coordIP == "" {
-					return errors.New("coordinator not found on network: " + g.CoordinatorUUID)
-				}
-
-				for _, memberUUID := range g.MemberUUIDs {
-					if memberUUID == "" || memberUUID == g.CoordinatorUUID || !involved[memberUUID] || !isVisible(memberUUID) {
+			if onlyName == "" {
+				// Step 1: ungroup all involved devices.
+				for _, dev := range scene.Devices {
+					if !involved[dev.UUID] || !isVisible(dev.UUID) {
 						continue
 					}
-					memberIP := uuidToIP[memberUUID]
-					if memberIP == "" {
+					ip := uuidToIP[dev.UUID]
+					if ip == "" {
+						ip = dev.IP
+					}
+					if ip == "" {
+						continue
+					}
+					if err := newSceneSpeakerClient(ip, flags.Timeout).LeaveGroup(cmd.Context()); err != nil {
+						return fmt.Errorf("leave group for %s: %w", dev.Name, err)
+					}
+				}
+
+				// Step 2: rebuild groups.
+				for _, g := range scene.Groups {
+					if g.CoordinatorUUID == "" || !involved[g.CoordinatorUUID] {
+						continue
+					}
+					coordIP := uuidToIP[g.CoordinatorUUID]
+					if coordIP == "" {
+						// Try to find stored coord IP via devices list.
 						for _, d := range scene.Devices {
-							if d.UUID == memberUUID {
-								memberIP = d.IP
+							if d.UUID == g.CoordinatorUUID {
+								coordIP = d.IP
 								break
 							}
 						}
 					}
-					if memberIP == "" {
-						return errors.New("member not found on network: " + memberUUID)
+					if coordIP == "" {
+						return errors.New("coordinator not found on network: " + g.CoordinatorUUID)
 					}
-					if err := newSceneSpeakerClient(memberIP, flags.Timeout).JoinGroup(cmd.Context(), g.CoordinatorUUID); err != nil {
-						return err
+
+					for _, memberUUID := range g.MemberUUIDs {
+						if memberUUID == "" || memberUUID == g.CoordinatorUUID || !involved[memberUUID] || !isVisible(memberUUID) {
+							continue
+						}
+						memberIP := uuidToIP[memberUUID]
+						if memberIP == "" {
+							for _, d := range scene.Devices {
+								if d.UUID == memberUUID {
+									memberIP = d.IP
+									break
+								}
+							}
+						}
+						if memberIP == "" {
+							return errors.New("member not found on network: " + memberUUID)
+						}
+						if err := newSceneSpeakerClient(memberIP, flags.Timeout).JoinGroup(cmd.Context(), g.CoordinatorUUID); err != nil {
+							return err
+						}
 					}
 				}
+			} else if err := applySceneOnlyGroup(cmd.Context(), flags.Timeout, scene, onlyUUID, uuidToIP, isVisible); err != nil {
+				return err
 			}
 
 			// Step 3: restore per-device volume/mute.
@@ -371,6 +378,60 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 
 	cmd.Flags().StringVar(&only, "only", "", "Only apply to a single room name (experimental)")
 	return cmd
+}
+
+// applySceneOnlyGroup joins one saved member to its saved coordinator.
+// It does not call LeaveGroup, and it does not change any other room.
+// The saved coordinator keeps the group it is already in.
+func applySceneOnlyGroup(ctx context.Context, timeout time.Duration, scene scenes.Scene, onlyUUID string, uuidToIP map[string]string, isVisible func(string) bool) error {
+	if onlyUUID == "" || !isVisible(onlyUUID) {
+		return nil
+	}
+	var memberGroup scenes.SceneGroup
+	foundMember := false
+	for _, g := range scene.Groups {
+		if !sceneGroupContains(g, onlyUUID) {
+			continue
+		}
+		if g.CoordinatorUUID == onlyUUID {
+			return nil
+		}
+		if !foundMember && g.CoordinatorUUID != "" {
+			memberGroup = g
+			foundMember = true
+		}
+	}
+	if !foundMember {
+		return nil
+	}
+	memberIP := uuidToIP[onlyUUID]
+	if memberIP == "" {
+		for _, d := range scene.Devices {
+			if d.UUID == onlyUUID && d.IP != "" {
+				memberIP = d.IP
+				break
+			}
+		}
+	}
+	if memberIP == "" {
+		return nil
+	}
+	return newSceneSpeakerClient(memberIP, timeout).JoinGroup(ctx, memberGroup.CoordinatorUUID)
+}
+
+func sceneGroupContains(g scenes.SceneGroup, uuid string) bool {
+	if uuid == "" {
+		return false
+	}
+	if g.CoordinatorUUID == uuid {
+		return true
+	}
+	for _, memberUUID := range g.MemberUUIDs {
+		if memberUUID == uuid {
+			return true
+		}
+	}
+	return false
 }
 
 func newSceneDeleteCmd(flags *rootFlags) *cobra.Command {

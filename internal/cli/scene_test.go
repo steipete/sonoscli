@@ -570,6 +570,110 @@ func TestSceneSaveKeepsAReportedZeroVolume(t *testing.T) {
 	}
 }
 
+func TestSceneApplyOnlyKeepsGroup(t *testing.T) {
+	flags := &rootFlags{Timeout: 2 * time.Second}
+	scene := scenes.Scene{
+		Name: "Work",
+		Groups: []scenes.SceneGroup{
+			{
+				CoordinatorUUID: "RINCON_A1400",
+				CoordinatorName: "A",
+				MemberUUIDs:     []string{"RINCON_A1400", "RINCON_B1400"},
+			},
+		},
+		Devices: []scenes.SceneDevice{
+			{UUID: "RINCON_A1400", Name: "A", IP: "192.168.1.10", Volume: 5, Mute: false},
+			{UUID: "RINCON_B1400", Name: "B", IP: "192.168.1.11", Volume: 15, Mute: true},
+		},
+	}
+	top := sonos.Topology{
+		ByName: map[string]sonos.Member{
+			"A": {Name: "A", IP: "192.168.1.10", UUID: "RINCON_A1400", IsVisible: true},
+			"B": {Name: "B", IP: "192.168.1.11", UUID: "RINCON_B1400", IsVisible: true},
+		},
+		ByIP: map[string]sonos.Member{
+			"192.168.1.10": {Name: "A", IP: "192.168.1.10", UUID: "RINCON_A1400", IsVisible: true},
+			"192.168.1.11": {Name: "B", IP: "192.168.1.11", UUID: "RINCON_B1400", IsVisible: true},
+		},
+	}
+
+	run := func(t *testing.T, args []string) map[string]*fakeSceneSpeaker {
+		t.Helper()
+		speakers := map[string]*fakeSceneSpeaker{
+			"192.168.1.10": {ip: "192.168.1.10"},
+			"192.168.1.11": {ip: "192.168.1.11"},
+		}
+		origStore := newSceneStore
+		origTG := newSceneTopologyGetter
+		origClient := newSceneSpeakerClient
+		t.Cleanup(func() {
+			newSceneStore = origStore
+			newSceneTopologyGetter = origTG
+			newSceneSpeakerClient = origClient
+		})
+		newSceneStore = func() (scenes.Store, error) {
+			return &fakeSceneStore{scenes: map[string]scenes.Scene{"Work": scene}}, nil
+		}
+		newSceneTopologyGetter = func(ctx context.Context, timeout time.Duration) (sceneTopologyGetter, error) {
+			return &fakeSceneTopologyGetter{top: top}, nil
+		}
+		newSceneSpeakerClient = func(ip string, timeout time.Duration) sceneSpeakerClient {
+			s := speakers[ip]
+			if s == nil {
+				return &fakeSceneSpeaker{ip: ip}
+			}
+			return s
+		}
+
+		cmd := newSceneCmd(flags)
+		cmd.SetOut(newDiscardWriter())
+		cmd.SetErr(newDiscardWriter())
+		cmd.SetArgs(args)
+		cmd.SilenceErrors = true
+		cmd.SilenceUsage = true
+		if err := cmd.ExecuteContext(context.Background()); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return speakers
+	}
+
+	t.Run("member", func(t *testing.T) {
+		speakers := run(t, []string{"apply", "Work", "--only", "B"})
+		b := speakers["192.168.1.11"]
+		if b.leaveCalls != 0 {
+			t.Fatalf("LeaveGroup ungrouped B: %d calls", b.leaveCalls)
+		}
+		if b.joinCalls != 1 || b.joinUUID != "RINCON_A1400" {
+			t.Fatalf("B join = calls %d uuid %q", b.joinCalls, b.joinUUID)
+		}
+		if b.setVolCalls != 1 || b.setVolValue != 15 {
+			t.Fatalf("B volume = calls %d value %d", b.setVolCalls, b.setVolValue)
+		}
+		if b.setMuteCalls != 1 || !b.setMuteValue {
+			t.Fatalf("B mute = calls %d value %v", b.setMuteCalls, b.setMuteValue)
+		}
+		a := speakers["192.168.1.10"]
+		if a.leaveCalls != 0 || a.joinCalls != 0 || a.setVolCalls != 0 || a.setMuteCalls != 0 {
+			t.Fatalf("other room changed: %+v", a)
+		}
+	})
+
+	t.Run("coordinator", func(t *testing.T) {
+		speakers := run(t, []string{"apply", "Work", "--only", "A"})
+		a := speakers["192.168.1.10"]
+		if a.leaveCalls != 0 || a.joinCalls != 0 {
+			t.Fatalf("coordinator group changed: leave %d join %d", a.leaveCalls, a.joinCalls)
+		}
+		if a.setVolCalls != 1 || a.setVolValue != 5 || a.setMuteCalls != 1 || a.setMuteValue {
+			t.Fatalf("coordinator audio = vol calls %d value %d mute calls %d value %v", a.setVolCalls, a.setVolValue, a.setMuteCalls, a.setMuteValue)
+		}
+		b := speakers["192.168.1.11"]
+		if b.leaveCalls != 0 || b.joinCalls != 0 || b.setVolCalls != 0 || b.setMuteCalls != 0 {
+			t.Fatalf("other room changed: %+v", b)
+		}
+	})
+}
+
 func firstVolume(scene scenes.Scene) int {
 	if len(scene.Devices) == 0 {
 		return -1

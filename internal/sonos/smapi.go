@@ -488,6 +488,15 @@ func (c *SMAPIClient) smapiCall(ctx context.Context, method string, args map[str
 		if token == "" {
 			return nil, fmt.Errorf("token refresh required but no new token found: %s", fault.FaultCode)
 		}
+		if key == "" {
+			// Services must repeat an unchanged key. If one forgets, dropping the stored
+			// key would force the user to relink; token-only accounts have none to keep.
+			stored, _, err := c.TokenStore.Load(c.Service.ID, c.HouseholdID)
+			if err != nil {
+				return nil, err
+			}
+			key = stored.PrivateKey
+		}
 		if err := c.TokenStore.Save(c.Service.ID, c.HouseholdID, SMAPITokenPair{
 			AuthToken:   token,
 			PrivateKey:  key,

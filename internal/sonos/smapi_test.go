@@ -1,6 +1,7 @@
 package sonos
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -158,20 +159,23 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
 	loadErr := errors.New("could not read tokens")
 	for _, tc := range []struct {
 		name       string
-		privateKey string
+		storedKey  string
+		privateKey string // returned by the service
 		saveErr    error
 		loadErr    error
 	}{
-		{name: "full pair", privateKey: "NEWK"},
-		{name: "token only"},
-		{name: "save failure", privateKey: "NEWK", saveErr: saveErr},
-		{name: "credential reload failure", privateKey: "NEWK", loadErr: loadErr},
+		{name: "full pair", storedKey: "OLDK", privateKey: "NEWK"},
+		{name: "service omits the unchanged key", storedKey: "OLDK"},
+		{name: "token-only account"},
+		{name: "save failure", storedKey: "OLDK", privateKey: "NEWK", saveErr: saveErr},
+		{name: "credential reload failure", storedKey: "OLDK", privateKey: "NEWK", loadErr: loadErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var keyXML string
 			if tc.privateKey != "" {
 				keyXML = "<ms:privateKey>" + tc.privateKey + "</ms:privateKey>"
 			}
+			wantKey := cmp.Or(tc.privateKey, tc.storedKey)
 			calls := 0
 			client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 				calls++
@@ -181,7 +185,7 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
 				}
 				text := string(body)
 				if calls == 1 {
-					if !strings.Contains(text, "<token>OLD</token>") || !strings.Contains(text, "<key>OLDK</key>") {
+					if !strings.Contains(text, "<token>OLD</token>") || strings.Contains(text, "<key>OLDK</key>") != (tc.storedKey != "") {
 						t.Errorf("first request missing original credentials: %s", text)
 					}
 					return httpResponse(http.StatusInternalServerError, `<?xml version="1.0"?>
@@ -203,11 +207,11 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
 				if !strings.Contains(text, "<token>NEW</token>") {
 					t.Errorf("retry missing refreshed token: %s", text)
 				}
-				if tc.privateKey == "" && strings.Contains(text, "<key>") {
+				if wantKey == "" && strings.Contains(text, "<key>") {
 					t.Errorf("token-only retry unexpectedly included a key: %s", text)
 				}
-				if tc.privateKey != "" && !strings.Contains(text, "<key>"+tc.privateKey+"</key>") {
-					t.Errorf("retry missing refreshed key: %s", text)
+				if wantKey != "" && !strings.Contains(text, "<key>"+wantKey+"</key>") {
+					t.Errorf("retry missing key %q: %s", wantKey, text)
 				}
 				return httpResponse(http.StatusOK, `<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
@@ -219,7 +223,7 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
 </s:Envelope>`), nil
 			})}
 			store := newMemTokenStore()
-			if err := store.Save("9", "Sonos_ABC", SMAPITokenPair{AuthToken: "OLD", PrivateKey: "OLDK"}); err != nil {
+			if err := store.Save("9", "Sonos_ABC", SMAPITokenPair{AuthToken: "OLD", PrivateKey: tc.storedKey}); err != nil {
 				t.Fatalf("Save: %v", err)
 			}
 			store.saveErr = tc.saveErr
@@ -256,7 +260,7 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
 				t.Fatalf("Search: got %d requests and %v, want two requests and success", calls, err)
 			}
 			p, ok, err := store.Load("9", "Sonos_ABC")
-			if err != nil || !ok || p.AuthToken != "NEW" || p.PrivateKey != tc.privateKey {
+			if err != nil || !ok || p.AuthToken != "NEW" || p.PrivateKey != wantKey {
 				t.Fatalf("expected refreshed tokens to be stored, got %#v, %v", p, err)
 			}
 		})

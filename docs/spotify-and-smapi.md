@@ -50,7 +50,7 @@ sonos auth smapi begin    --service "Spotify"
 sonos auth smapi complete --service "Spotify" --wait 2m
 ```
 
-Tokens are stored locally so you only do this once per machine. When a service returns a refreshed token, sonoscli saves it and any accompanying private key before retrying the request once. A token-only refresh also clears the previously stored key.
+Tokens are stored locally so you only do this once per machine. When a service returns a refreshed token, sonoscli saves it before retrying the request once.
 
 ## Path 3 — Spotify Web API (optional)
 

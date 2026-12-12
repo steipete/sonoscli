@@ -2,6 +2,7 @@ package sonos
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,10 @@ import (
 )
 
 type memTokenStore struct {
-	m map[string]SMAPITokenPair
+	m                map[string]SMAPITokenPair
+	saveErr          error
+	loadErr          error
+	loadErrAfterSave error
 }
 
 func newMemTokenStore() *memTokenStore {
@@ -25,12 +29,19 @@ func (s *memTokenStore) Has(serviceID, householdID string) bool {
 }
 
 func (s *memTokenStore) Load(serviceID, householdID string) (SMAPITokenPair, bool, error) {
+	if s.loadErr != nil {
+		return SMAPITokenPair{}, false, s.loadErr
+	}
 	p, ok := s.m[smapiTokenKey(serviceID, householdID)]
 	return p, ok, nil
 }
 
 func (s *memTokenStore) Save(serviceID, householdID string, pair SMAPITokenPair) error {
+	if s.saveErr != nil {
+		return s.saveErr
+	}
 	s.m[smapiTokenKey(serviceID, householdID)] = pair
+	s.loadErr = s.loadErrAfterSave
 	return nil
 }
 
@@ -143,19 +154,37 @@ func TestSMAPI_Search_TokenWithoutPrivateKey(t *testing.T) {
 }
 
 func TestSMAPI_TokenRefresh(t *testing.T) {
-	var calls int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := atomic.AddInt32(&calls, 1)
-		body, _ := ioReadAllLimit(r.Body, 1<<20)
-		text := string(body)
-		w.Header().Set("Content-Type", `text/xml; charset="utf-8"`)
-
-		if n == 1 {
-			if !strings.Contains(text, "<token>OLD</token>") {
-				t.Fatalf("expected OLD token in first request, got: %s", text)
+	saveErr := errors.New("could not write tokens")
+	loadErr := errors.New("could not read tokens")
+	for _, tc := range []struct {
+		name       string
+		privateKey string
+		saveErr    error
+		loadErr    error
+	}{
+		{name: "full pair", privateKey: "NEWK"},
+		{name: "token only"},
+		{name: "save failure", privateKey: "NEWK", saveErr: saveErr},
+		{name: "credential reload failure", privateKey: "NEWK", loadErr: loadErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var keyXML string
+			if tc.privateKey != "" {
+				keyXML = "<ms:privateKey>" + tc.privateKey + "</ms:privateKey>"
 			}
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`<?xml version="1.0"?>
+			calls := 0
+			client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				body, err := ioReadAllLimit(r.Body, 1<<20)
+				if err != nil {
+					return nil, err
+				}
+				text := string(body)
+				if calls == 1 {
+					if !strings.Contains(text, "<token>OLD</token>") || !strings.Contains(text, "<key>OLDK</key>") {
+						t.Errorf("first request missing original credentials: %s", text)
+					}
+					return httpResponse(http.StatusInternalServerError, `<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
   <s:Body>
     <s:Fault>
@@ -163,57 +192,74 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
       <faultstring>TokenRefreshRequired</faultstring>
       <detail xmlns:ms="http://www.sonos.com/Services/1.1">
         <ms:RefreshAuthTokenResult>
-          <ms:authToken>NEW</ms:authToken>
-          <ms:privateKey>NEWK</ms:privateKey>
+          <ms:authToken>NEW</ms:authToken>`+keyXML+`
         </ms:RefreshAuthTokenResult>
       </detail>
     </s:Fault>
   </s:Body>
-</s:Envelope>`))
-			return
-		}
+</s:Envelope>`), nil
+				}
 
-		if !strings.Contains(text, "<token>NEW</token>") || !strings.Contains(text, "<key>NEWK</key>") {
-			t.Fatalf("expected NEW token on retry, got: %s", text)
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`<?xml version="1.0"?>
+				if !strings.Contains(text, "<token>NEW</token>") {
+					t.Errorf("retry missing refreshed token: %s", text)
+				}
+				if tc.privateKey == "" && strings.Contains(text, "<key>") {
+					t.Errorf("token-only retry unexpectedly included a key: %s", text)
+				}
+				if tc.privateKey != "" && !strings.Contains(text, "<key>"+tc.privateKey+"</key>") {
+					t.Errorf("retry missing refreshed key: %s", text)
+				}
+				return httpResponse(http.StatusOK, `<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
   <s:Body>
     <searchResponse xmlns="http://www.sonos.com/Services/1.1">
       <searchResult><index>0</index><count>0</count><total>0</total></searchResult>
     </searchResponse>
   </s:Body>
-</s:Envelope>`))
-	}))
-	defer srv.Close()
+</s:Envelope>`), nil
+			})}
+			store := newMemTokenStore()
+			if err := store.Save("9", "Sonos_ABC", SMAPITokenPair{AuthToken: "OLD", PrivateKey: "OLDK"}); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			store.saveErr = tc.saveErr
+			store.loadErrAfterSave = tc.loadErr
+			c := &SMAPIClient{
+				httpClient: client,
+				Service: MusicServiceDescriptor{
+					ID:        "9",
+					Name:      "Spotify",
+					SecureURI: "https://smapi.example",
+					Auth:      MusicServiceAuthDeviceLink,
+				},
+				HouseholdID:     "Sonos_ABC",
+				DeviceID:        "DEV",
+				TokenStore:      store,
+				searchPrefixMap: map[string]string{"tracks": "search:track"},
+			}
 
-	store := newMemTokenStore()
-	if err := store.Save("9", "Sonos_ABC", SMAPITokenPair{AuthToken: "OLD", PrivateKey: "OLDK", UpdatedAt: time.Now().UTC()}); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-
-	c := &SMAPIClient{
-		httpClient: srv.Client(),
-		Service: MusicServiceDescriptor{
-			ID:        "9",
-			Name:      "Spotify",
-			SecureURI: srv.URL,
-			Auth:      MusicServiceAuthDeviceLink,
-		},
-		HouseholdID:     "Sonos_ABC",
-		DeviceID:        "DEV",
-		TokenStore:      store,
-		searchPrefixMap: map[string]string{"tracks": "search:track"},
-	}
-
-	_, err := c.Search(context.Background(), "tracks", "x", 0, 10)
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	p, ok, _ := store.Load("9", "Sonos_ABC")
-	if !ok || p.AuthToken != "NEW" || p.PrivateKey != "NEWK" {
-		t.Fatalf("expected store to be updated, got: %#v", p)
+			_, err := c.Search(t.Context(), "tracks", "x", 0, 10)
+			wantErr := tc.saveErr
+			if wantErr == nil {
+				wantErr = tc.loadErr
+			}
+			if wantErr != nil {
+				if !errors.Is(err, wantErr) {
+					t.Errorf("Search: got %v, want %v", err, wantErr)
+				}
+				if calls != 1 {
+					t.Errorf("got %d requests, want one before the token store error", calls)
+				}
+				return
+			}
+			if err != nil || calls != 2 {
+				t.Fatalf("Search: got %d requests and %v, want two requests and success", calls, err)
+			}
+			p, ok, err := store.Load("9", "Sonos_ABC")
+			if err != nil || !ok || p.AuthToken != "NEW" || p.PrivateKey != tc.privateKey {
+				t.Fatalf("expected refreshed tokens to be stored, got %#v, %v", p, err)
+			}
+		})
 	}
 }
 

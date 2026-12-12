@@ -8,10 +8,20 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+)
+
+type readOnlySOAPKey struct{}
+
+const (
+	requestUnsent int32 = iota
+	requestWriting
+	requestPossiblySent
 )
 
 // curlRoundTripFunc exists for unit tests.
@@ -29,9 +39,31 @@ func doRequest(ctx context.Context, httpClient *http.Client, req *http.Request) 
 		}
 	}
 
-	resp, err := httpClient.Do(req) //nolint:gosec // Primary client request is built from validated Sonos/Spotify URLs.
+	readOnly, _ := req.Context().Value(readOnlySOAPKey{}).(bool)
+	readOnly = readOnly || req.Method == http.MethodGet || req.Method == http.MethodHead
+	var writeState atomic.Int32
+	if !readOnly {
+		trace := &httptrace.ClientTrace{
+			GotConn:      func(httptrace.GotConnInfo) { writeState.CompareAndSwap(requestUnsent, requestWriting) },
+			WroteHeaders: func() { writeState.Store(requestPossiblySent) },
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					writeState.Store(requestPossiblySent)
+				} else {
+					writeState.CompareAndSwap(requestWriting, requestUnsent)
+				}
+			},
+		}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
+
+	resp, err := httpClient.Do(req) //nolint:gosec // Primary client request is built from validated Sonos URLs.
 	if err == nil {
 		return resp, nil
+	}
+	// A timeout can return while a write is pending, and a failed write can leave partial data.
+	if writeState.Load() != requestUnsent && isTimeoutLike(err) {
+		return nil, actionMayHaveBeenApplied(err)
 	}
 	if !shouldCurlFallback(req, err) {
 		return nil, err
@@ -40,10 +72,20 @@ func doRequest(ctx context.Context, httpClient *http.Client, req *http.Request) 
 	timeout := fallbackTimeout(ctx, httpClient.Timeout)
 	curlResp, curlErr := curlRoundTripFunc(ctx, req, timeout)
 	if curlErr != nil {
-		// Preserve the original error, but include curl's failure as context.
-		return nil, fmt.Errorf("%w (curl fallback failed: %w)", err, curlErr)
+		err = fmt.Errorf("%w (curl fallback failed: %w)", err, curlErr)
+		const curlTimeoutExitCode = 28
+		var exitErr *exec.ExitError
+		curlTimedOut := errors.As(curlErr, &exitErr) && exitErr.ExitCode() == curlTimeoutExitCode
+		if !readOnly && (curlTimedOut || isTimeoutLike(curlErr) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			return nil, actionMayHaveBeenApplied(err)
+		}
+		return nil, err
 	}
 	return curlResp, nil
+}
+
+func actionMayHaveBeenApplied(err error) error {
+	return fmt.Errorf("action may have been applied: %w", err)
 }
 
 func fallbackTimeout(ctx context.Context, clientTimeout time.Duration) time.Duration {
@@ -132,9 +174,11 @@ func curlRoundTrip(ctx context.Context, req *http.Request, timeout time.Duration
 	}
 
 	args := []string{
+		"--disable",
 		"--silent",
 		"--show-error",
 		"--include",
+		"--noproxy", "*",
 		"--max-time", fmt.Sprintf("%.3f", timeout.Seconds()),
 		"--connect-timeout", fmt.Sprintf("%.3f", timeout.Seconds()),
 		"--request", req.Method,
@@ -159,9 +203,11 @@ func curlRoundTrip(ctx context.Context, req *http.Request, timeout time.Duration
 	if len(body) > 0 {
 		cmd.Stdin = bytes.NewReader(body)
 	}
-	out, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("curl: %w: %s", err, strings.TrimSpace(string(out)))
+		return nil, fmt.Errorf("curl: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
 	resp, err := parseCurlResponse(out, req)

@@ -47,6 +47,7 @@ See [Discovery](discovery.md) for the SSDP details.
 
 - Formats request envelopes for `urn:schemas-upnp-org:service:*` actions.
 - Sends them with the right `SOAPAction` header.
+- Uses HTTP tracing to decide whether a timed-out mutation can be replayed via curl. Reads can use the fallback after sending.
 - Parses response envelopes into Go structs per action.
 - Surfaces UPnP fault codes as Go errors.
 

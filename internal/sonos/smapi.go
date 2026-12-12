@@ -226,6 +226,44 @@ type SMAPIItem struct {
 	MimeType string `json:"mimeType,omitempty"`
 }
 
+type smapiMediaItem struct {
+	ID       string `xml:"id"`
+	ItemType string `xml:"itemType"`
+	Title    string `xml:"title"`
+	Summary  string `xml:"summary"`
+}
+
+func (i smapiMediaItem) item(mimeType string) SMAPIItem {
+	return SMAPIItem{
+		ID:       strings.TrimSpace(i.ID),
+		ItemType: strings.TrimSpace(i.ItemType),
+		Title:    strings.TrimSpace(i.Title),
+		Summary:  strings.TrimSpace(i.Summary),
+		MimeType: strings.TrimSpace(mimeType),
+	}
+}
+
+type smapiMediaList struct {
+	Index    int `xml:"index"`
+	Count    int `xml:"count"`
+	Total    int `xml:"total"`
+	Metadata []struct {
+		smapiMediaItem
+		MimeType string `xml:"mimeType"`
+	} `xml:"mediaMetadata"`
+	Collections []smapiMediaItem `xml:"mediaCollection"`
+}
+
+func (r smapiMediaList) items() (metadata, collections []SMAPIItem) {
+	for _, item := range r.Metadata {
+		metadata = append(metadata, item.item(item.MimeType))
+	}
+	for _, item := range r.Collections {
+		collections = append(collections, item.item(""))
+	}
+	return metadata, collections
+}
+
 type SMAPISearchResult struct {
 	Category        string      `json:"category"`
 	Term            string      `json:"term"`
@@ -258,27 +296,8 @@ func (c *SMAPIClient) Search(ctx context.Context, category, term string, index, 
 		return SMAPISearchResult{}, fmt.Errorf("service %q does not support search category %q", c.Service.Name, category)
 	}
 
-	type mediaMetadata struct {
-		ID       string `xml:"id"`
-		ItemType string `xml:"itemType"`
-		Title    string `xml:"title"`
-		MimeType string `xml:"mimeType"`
-		Summary  string `xml:"summary"`
-	}
-	type mediaCollection struct {
-		ID       string `xml:"id"`
-		ItemType string `xml:"itemType"`
-		Title    string `xml:"title"`
-		Summary  string `xml:"summary"`
-	}
 	var out struct {
-		Result struct {
-			Index int               `xml:"index"`
-			Count int               `xml:"count"`
-			Total int               `xml:"total"`
-			MD    []mediaMetadata   `xml:"mediaMetadata"`
-			MC    []mediaCollection `xml:"mediaCollection"`
-		} `xml:"searchResult"`
+		Result smapiMediaList `xml:"searchResult"`
 	}
 
 	if err := c.smapiCallInto(ctx, "search", map[string]string{
@@ -290,31 +309,16 @@ func (c *SMAPIClient) Search(ctx context.Context, category, term string, index, 
 		return SMAPISearchResult{}, err
 	}
 
-	res := SMAPISearchResult{
-		Category: category,
-		Term:     term,
-		Index:    out.Result.Index,
-		Count:    out.Result.Count,
-		Total:    out.Result.Total,
-	}
-	for _, md := range out.Result.MD {
-		res.MediaMetadata = append(res.MediaMetadata, SMAPIItem{
-			ID:       strings.TrimSpace(md.ID),
-			ItemType: strings.TrimSpace(md.ItemType),
-			Title:    strings.TrimSpace(md.Title),
-			Summary:  strings.TrimSpace(md.Summary),
-			MimeType: strings.TrimSpace(md.MimeType),
-		})
-	}
-	for _, mc := range out.Result.MC {
-		res.MediaCollection = append(res.MediaCollection, SMAPIItem{
-			ID:       strings.TrimSpace(mc.ID),
-			ItemType: strings.TrimSpace(mc.ItemType),
-			Title:    strings.TrimSpace(mc.Title),
-			Summary:  strings.TrimSpace(mc.Summary),
-		})
-	}
-	return res, nil
+	metadata, collections := out.Result.items()
+	return SMAPISearchResult{
+		Category:        category,
+		Term:            term,
+		Index:           out.Result.Index,
+		Count:           out.Result.Count,
+		Total:           out.Result.Total,
+		MediaMetadata:   metadata,
+		MediaCollection: collections,
+	}, nil
 }
 
 func (c *SMAPIClient) SearchCategories(ctx context.Context) ([]string, error) {
@@ -351,27 +355,8 @@ func (c *SMAPIClient) GetMetadata(ctx context.Context, id string, index, count i
 		index = 0
 	}
 
-	type mediaMetadata struct {
-		ID       string `xml:"id"`
-		ItemType string `xml:"itemType"`
-		Title    string `xml:"title"`
-		MimeType string `xml:"mimeType"`
-		Summary  string `xml:"summary"`
-	}
-	type mediaCollection struct {
-		ID       string `xml:"id"`
-		ItemType string `xml:"itemType"`
-		Title    string `xml:"title"`
-		Summary  string `xml:"summary"`
-	}
 	var out struct {
-		Result struct {
-			Index int               `xml:"index"`
-			Count int               `xml:"count"`
-			Total int               `xml:"total"`
-			MD    []mediaMetadata   `xml:"mediaMetadata"`
-			MC    []mediaCollection `xml:"mediaCollection"`
-		} `xml:"getMetadataResult"`
+		Result smapiMediaList `xml:"getMetadataResult"`
 	}
 
 	if err := c.smapiCallInto(ctx, "getMetadata", map[string]string{
@@ -383,30 +368,15 @@ func (c *SMAPIClient) GetMetadata(ctx context.Context, id string, index, count i
 		return SMAPIBrowseResult{}, err
 	}
 
-	res := SMAPIBrowseResult{
-		ID:    id,
-		Index: out.Result.Index,
-		Count: out.Result.Count,
-		Total: out.Result.Total,
-	}
-	for _, md := range out.Result.MD {
-		res.MediaMetadata = append(res.MediaMetadata, SMAPIItem{
-			ID:       strings.TrimSpace(md.ID),
-			ItemType: strings.TrimSpace(md.ItemType),
-			Title:    strings.TrimSpace(md.Title),
-			Summary:  strings.TrimSpace(md.Summary),
-			MimeType: strings.TrimSpace(md.MimeType),
-		})
-	}
-	for _, mc := range out.Result.MC {
-		res.MediaCollection = append(res.MediaCollection, SMAPIItem{
-			ID:       strings.TrimSpace(mc.ID),
-			ItemType: strings.TrimSpace(mc.ItemType),
-			Title:    strings.TrimSpace(mc.Title),
-			Summary:  strings.TrimSpace(mc.Summary),
-		})
-	}
-	return res, nil
+	metadata, collections := out.Result.items()
+	return SMAPIBrowseResult{
+		ID:              id,
+		Index:           out.Result.Index,
+		Count:           out.Result.Count,
+		Total:           out.Result.Total,
+		MediaMetadata:   metadata,
+		MediaCollection: collections,
+	}, nil
 }
 
 func (c *SMAPIClient) searchCategories(ctx context.Context) (map[string]string, error) {
@@ -492,80 +462,74 @@ func (c *SMAPIClient) smapiCall(ctx context.Context, method string, args map[str
 		return nil, errors.New("missing service SecureUri")
 	}
 
-	headerXML, err := c.buildCredentialsHeader(opts.AllowUnauthed)
+	for refreshed := false; ; refreshed = true {
+		resp, err := c.sendSMAPIRequest(ctx, endpointURL, method, args, opts.AllowUnauthed && !refreshed)
+		if err != nil {
+			return nil, err
+		}
+		if resp.statusCode == http.StatusOK {
+			return extractSOAPBodyFirstChild(resp.body)
+		}
+		if resp.statusCode != http.StatusInternalServerError {
+			return nil, smapiHTTPError(resp.statusCode, resp.status, resp.body)
+		}
+		fault, ok := parseSOAPFault(resp.body)
+		if !ok {
+			return nil, smapiHTTPError(resp.statusCode, resp.status, resp.body)
+		}
+		if refreshed {
+			return nil, fmt.Errorf("smapi fault after refresh: %s: %s", fault.FaultCode, fault.FaultString)
+		}
+		if !strings.Contains(fault.FaultCode, "Client.TokenRefreshRequired") {
+			return nil, fmt.Errorf("smapi fault: %s: %s", fault.FaultCode, fault.FaultString)
+		}
+
+		token, key := extractAuthTokenPair(resp.body)
+		if token == "" {
+			return nil, fmt.Errorf("token refresh required but no new token found: %s", fault.FaultCode)
+		}
+		if err := c.TokenStore.Save(c.Service.ID, c.HouseholdID, SMAPITokenPair{
+			AuthToken:   token,
+			PrivateKey:  key,
+			UpdatedAt:   time.Now().UTC(),
+			DeviceID:    c.DeviceID,
+			HouseholdID: c.HouseholdID,
+		}); err != nil {
+			return nil, fmt.Errorf("save refreshed SMAPI credentials: %w", err)
+		}
+	}
+}
+
+type smapiResponse struct {
+	statusCode int
+	status     string
+	body       []byte
+}
+
+func (c *SMAPIClient) sendSMAPIRequest(ctx context.Context, endpointURL, method string, args map[string]string, allowUnauthed bool) (smapiResponse, error) {
+	headerXML, err := c.buildCredentialsHeader(allowUnauthed)
 	if err != nil {
-		return nil, err
+		return smapiResponse{}, err
 	}
 	body := buildSMAPISOAPEnvelope(method, args, headerXML)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return smapiResponse{}, err
 	}
 	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
 	req.Header.Set("SOAPACTION", fmt.Sprintf("%q", smapiSOAPAction+method))
 
 	resp, err := c.httpClient.Do(req) //nolint:gosec // SMAPI endpoint is discovered from Sonos service metadata.
 	if err != nil {
-		return nil, err
+		return smapiResponse{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, err
+		return smapiResponse{}, err
 	}
-
-	if resp.StatusCode == http.StatusOK {
-		return extractSOAPBodyFirstChild(raw)
-	}
-	if resp.StatusCode == http.StatusInternalServerError {
-		fault, ok := parseSOAPFault(raw)
-		if !ok {
-			return nil, fmt.Errorf("smapi soap http %s", resp.Status)
-		}
-
-		// Token refresh flow mirrors SoCo: faultcode contains 'Client.TokenRefreshRequired'
-		if strings.Contains(fault.FaultCode, "Client.TokenRefreshRequired") {
-			token, key := extractAuthTokenPair(raw)
-			if token == "" || key == "" {
-				return nil, fmt.Errorf("token refresh required but no new token found: %s", fault.FaultCode)
-			}
-			_ = c.TokenStore.Save(c.Service.ID, c.HouseholdID, SMAPITokenPair{
-				AuthToken:   token,
-				PrivateKey:  key,
-				UpdatedAt:   time.Now().UTC(),
-				DeviceID:    c.DeviceID,
-				HouseholdID: c.HouseholdID,
-			})
-			// Retry once with new tokens.
-			headerXML, _ = c.buildCredentialsHeader(false)
-			body = buildSMAPISOAPEnvelope(method, args, headerXML)
-			req2, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
-			req2.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
-			req2.Header.Set("SOAPACTION", fmt.Sprintf("%q", smapiSOAPAction+method))
-			resp2, err := c.httpClient.Do(req2) //nolint:gosec // SMAPI endpoint is discovered from Sonos service metadata.
-			if err != nil {
-				return nil, err
-			}
-			defer func() { _ = resp2.Body.Close() }()
-			raw2, err := io.ReadAll(io.LimitReader(resp2.Body, 4<<20))
-			if err != nil {
-				return nil, err
-			}
-			if resp2.StatusCode == http.StatusOK {
-				return extractSOAPBodyFirstChild(raw2)
-			}
-			if resp2.StatusCode == http.StatusInternalServerError {
-				if fault2, ok := parseSOAPFault(raw2); ok {
-					return nil, fmt.Errorf("smapi fault after refresh: %s: %s", fault2.FaultCode, fault2.FaultString)
-				}
-			}
-			return nil, smapiHTTPError(resp2.StatusCode, resp2.Status, raw2)
-		}
-
-		return nil, fmt.Errorf("smapi fault: %s: %s", fault.FaultCode, fault.FaultString)
-	}
-	return nil, smapiHTTPError(resp.StatusCode, resp.Status, raw)
+	return smapiResponse{statusCode: resp.StatusCode, status: resp.Status, body: raw}, nil
 }
 
 // Recognize API gateway rejection without exposing arbitrary service response
@@ -647,22 +611,7 @@ func buildSMAPISOAPEnvelope(method string, args map[string]string, soapHeader st
 	b.WriteString(` xmlns="`)
 	b.WriteString(xmlEscapeAttr(smapiNamespace))
 	b.WriteString(`">`)
-	keys := make([]string, 0, len(args))
-	for k := range args {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		v := args[k]
-		// SMAPI parameters are generally simple strings.
-		b.WriteString("<")
-		b.WriteString(xmlEscapeTag(k))
-		b.WriteString(">")
-		b.WriteString(xmlEscapeText(v))
-		b.WriteString("</")
-		b.WriteString(xmlEscapeTag(k))
-		b.WriteString(">")
-	}
+	writeSOAPArgs(&b, args)
 	b.WriteString(`</`)
 	b.WriteString(xmlEscapeTag(method))
 	b.WriteString(`>`)

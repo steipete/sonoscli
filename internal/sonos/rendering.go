@@ -2,7 +2,10 @@ package sonos
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
+	"strings"
 )
 
 func (c *Client) GetVolume(ctx context.Context) (int, error) {
@@ -13,7 +16,10 @@ func (c *Client) GetVolume(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	v, _ := strconv.Atoi(resp["CurrentVolume"])
+	v, err := strconv.Atoi(resp["CurrentVolume"])
+	if err != nil {
+		return 0, fmt.Errorf("invalid CurrentVolume: %w", err)
+	}
 	return v, nil
 }
 
@@ -40,7 +46,15 @@ func (c *Client) GetMute(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return resp["CurrentMute"] == "1", nil
+	return parseCurrentMute(resp)
+}
+
+func parseCurrentMute(resp map[string]string) (bool, error) {
+	mute := resp["CurrentMute"]
+	if strings.TrimSpace(mute) == "" {
+		return false, errors.New("missing CurrentMute in SOAP response")
+	}
+	return mute == "1", nil
 }
 
 func (c *Client) SetMute(ctx context.Context, mute bool) error {

@@ -50,7 +50,7 @@ sonos auth smapi begin    --service "Spotify"
 sonos auth smapi complete --service "Spotify" --wait 2m
 ```
 
-Tokens are stored locally so you only do this once per machine.
+Tokens are stored locally so you only do this once per machine. When a service returns a refreshed token, sonoscli saves it and any accompanying private key before retrying the request once. A token-only refresh also clears the previously stored key.
 
 ## Path 3 — Spotify Web API (optional)
 
@@ -63,6 +63,8 @@ export SPOTIFY_CLIENT_SECRET=…
 sonos search spotify "miles davis" --type album --limit 5
 sonos search spotify "miles davis" --type track --open --name "Kitchen"
 ```
+
+Unavailable entries that Spotify returns as `null` are skipped.
 
 You only need this if you specifically want Spotify-side search behavior; SMAPI is sufficient for most cases.
 

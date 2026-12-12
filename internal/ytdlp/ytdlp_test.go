@@ -22,8 +22,8 @@ func TestResolveReturnsOriginalInfoJSON(t *testing.T) {
 func TestDownloadUsesInfoFileWithoutURL(t *testing.T) {
 	t.Parallel()
 
-	cmd := (Runner{Format: "140"}).Download(t.Context(), "https://example.com/video", "saved info.json")
-	want := []string{DefaultPath, "--no-warnings", "--no-playlist", "-f", "140", "--quiet", "-o", "-", "--load-info-json", "saved info.json"}
+	cmd := (Runner{Format: "140", FFmpegPath: "/opt/ffmpeg"}).Download(t.Context(), "https://example.com/video", "saved info.json")
+	want := []string{DefaultPath, "--no-warnings", "--no-playlist", "-f", "140", "--quiet", "-o", "-", "--ffmpeg-location", "/opt/ffmpeg", "--load-info-json", "saved info.json"}
 	if !slices.Equal(cmd.Args, want) {
 		t.Fatalf("download args = %q, want %q", cmd.Args, want)
 	}

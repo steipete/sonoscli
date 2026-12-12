@@ -17,8 +17,9 @@ const (
 )
 
 type Runner struct {
-	Path   string
-	Format string
+	Path       string
+	Format     string
+	FFmpegPath string // used by yt-dlp for some live streams; optional
 }
 
 type Stream struct {
@@ -54,6 +55,9 @@ func (r Runner) Resolve(ctx context.Context, rawURL string) (Stream, error) {
 
 func (r Runner) Download(ctx context.Context, rawURL, infoPath string) *exec.Cmd {
 	args := []string{"--quiet", "-o", "-"}
+	if r.FFmpegPath != "" {
+		args = append(args, "--ffmpeg-location", r.FFmpegPath)
+	}
 	if infoPath != "" {
 		return r.mediaCommand(ctx, "", append(args, "--load-info-json", infoPath)...)
 	}

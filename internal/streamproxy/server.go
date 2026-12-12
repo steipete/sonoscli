@@ -338,7 +338,7 @@ func (s *Server) startMedia(parent context.Context, source Source, infoPath stri
 	}
 	var input io.Reader
 	if source.UseYTDLP {
-		ytCmd := (ytdlp.Runner{Path: s.cfg.YTDLPPath, Format: s.cfg.Format}).Download(ctx, source.URL, infoPath)
+		ytCmd := (ytdlp.Runner{Path: s.cfg.YTDLPPath, Format: s.cfg.Format, FFmpegPath: s.cfg.FFmpegPath}).Download(ctx, source.URL, infoPath)
 		stdout, err := ytCmd.StdoutPipe()
 		if err != nil {
 			cancel()

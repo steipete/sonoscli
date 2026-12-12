@@ -4,7 +4,7 @@
 
 ### Added
 - `favorites open` plays favorites that are radio folders, such as the Sonos Radio shortcuts "Trending Now" and "Discover Sonos Radio". It starts the first station; `--item N` picks another.
-- Sonos Radio can be browsed and searched without linking an account.
+- Sonos Radio can be searched without linking an account.
 
 ### Changed
 - TuneIn search categories come from the service: `stations` and `podcasts`. The old `shows` and `hosts` never returned a result.

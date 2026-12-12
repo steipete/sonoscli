@@ -23,7 +23,7 @@ Supported types: `track`, `album`, `playlist`, `show`, `episode`.
 
 ## Path 2 — Search via Sonos SMAPI
 
-SMAPI is the Sonos Music API. It browses and searches services without third-party app credentials. Sonos Radio supports browsing and search without account linking. TuneIn publishes `stations` and `podcasts` as search categories.
+SMAPI is the Sonos Music API. It browses and searches services without third-party app credentials. Sonos Radio can be searched without account linking. TuneIn publishes `stations` and `podcasts` as search categories.
 
 ```bash
 sonos smapi services

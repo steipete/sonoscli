@@ -5,7 +5,7 @@ description: Browse and search Sonos music services via the SMAPI protocol.
 
 # `sonos smapi`
 
-SMAPI (Sonos Music API) is the protocol the Sonos app uses to browse and search music services. Sonos Radio supports browsing and search without account linking. Some services, such as Spotify, require local SMAPI authentication.
+SMAPI (Sonos Music API) is the protocol the Sonos app uses to browse and search music services. Sonos Radio can be searched without account linking. It publishes no top-level list, so `browse` needs a folder ID there, for example the one in the JSON output of `sonos favorites open`. Some services, such as Spotify, require local SMAPI authentication.
 
 ```
 sonos smapi services

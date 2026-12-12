@@ -167,7 +167,7 @@ Expected:
 
 ### 10) SMAPI (Sonos music services)
 
-SMAPI browses and searches music services. Spotify requires a one-time DeviceLink/AppLink auth flow. Sonos Radio supports browsing and search without linking.
+SMAPI browses and searches music services. Spotify requires a one-time DeviceLink/AppLink auth flow. Sonos Radio can be searched without linking.
 
 - `sonos smapi services`
 - `sonos smapi categories --service "Spotify"`

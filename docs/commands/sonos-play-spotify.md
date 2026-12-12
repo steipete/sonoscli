@@ -43,7 +43,7 @@ For Spotify, you'll likely need to do a one-time DeviceLink the first time:
 
 ```bash
 sonos auth smapi begin    --service "Spotify"
-sonos auth smapi complete --service "Spotify" --wait 2m
+sonos auth smapi complete --service "Spotify" --code "<linkCode>" --wait 2m
 ```
 
 ## See also

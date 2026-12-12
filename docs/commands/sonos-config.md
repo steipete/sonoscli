@@ -23,6 +23,8 @@ sonos config path
 # → %AppData%\sonoscli\config.json   (Windows)
 ```
 
+These are the default locations. Linux uses `$XDG_CONFIG_HOME/sonoscli/config.json` when `XDG_CONFIG_HOME` contains an absolute path.
+
 If the config contains invalid JSON, the error names the file to repair.
 
 ## Reading

@@ -13,13 +13,13 @@ This walks through the moves you'll use every day. Replace `Kitchen` / `Living R
 sonos discover
 ```
 
-You should see one row per visible Sonos zone, with name, model, and IP. JSON works too:
+You should see one row per visible Sonos zone with its room name, IP address, and UDN. To get JSON, pass `--format json`.
 
 ```bash
 sonos discover --format json
 ```
 
-The first run also caches speaker names so `--name <Tab>` autocompletes.
+Shell completion discovers and caches speaker names when you use `--name <Tab>`.
 
 ## Optional: Set Local Defaults
 
@@ -117,7 +117,8 @@ If a service needs a one-time link first:
 
 ```bash
 sonos auth smapi begin    --service "Spotify"
-sonos auth smapi complete --service "Spotify" --wait 2m
+# Open the link from begin, then pass its link code.
+sonos auth smapi complete --service "Spotify" --code "<linkCode>" --wait 2m
 ```
 
 ## Where to go next

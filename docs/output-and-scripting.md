@@ -18,12 +18,14 @@ Every command supports the same global flags so you can drop `sonos` into pipes,
 Examples:
 
 ```bash
-sonos discover --format json | jq '.[] | {name, ip, model}'
-sonos status   --format json --name "Kitchen" | jq -r .track.title
+sonos discover --format json | jq '.[] | {name, ip, udn}'
+sonos status   --format json --name "Kitchen" | jq -r '.nowPlaying.title'
 sonos queue list --name "Kitchen" --format tsv | awk -F'\t' '{print $1, $3}'
 ```
 
 JSON shapes are versioned implicitly — additive changes (new fields) won't break consumers; renames go through a deprecation cycle.
+
+TSV output from `scene list`, `queue list`, `favorites list`, `search spotify`, and the SMAPI listings is headerless. Tabs, carriage returns, and newlines inside these cells become spaces.
 
 ## Exit codes
 
@@ -67,14 +69,14 @@ sonos config set defaultTimeout 20s
 sonos --debug status --name "Kitchen" 2>trace.log
 ```
 
-`--debug` writes a structured trace to stderr including SOAP requests/responses (with sensitive fields redacted). Use it when something looks wrong; share it when filing an issue.
+`--debug` writes discovery and SOAP diagnostics to stderr, including SOAP actions, endpoints, response statuses, and timings. Spotify and SMAPI enqueue diagnostics can also include item URIs and metadata.
 
 ## Patterns that work well
 
 **Poll until something changes:**
 
 ```bash
-while sleep 1; do sonos status --name "Kitchen" --format json | jq -r .transport_state; done
+while sleep 1; do sonos status --name "Kitchen" --format json | jq -r '.transport.State'; done
 ```
 
 **Or use the live event stream instead:**

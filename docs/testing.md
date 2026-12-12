@@ -45,13 +45,6 @@ Notes:
 
 ### 2) Discovery + topology
 
-### 2.5) Discovery (advanced)
-
-- `sonos discover --all` includes invisible/bonded devices (useful for debugging)
-- `sonos discover --format json` prints structured results
-- `sonos discover --format tsv` prints tab-separated output
-
-
 - `sonos discover --timeout 6s`
   - Expected: prints all visible rooms (name, IP, UUID)
 - `sonos group status`
@@ -61,6 +54,12 @@ Notes:
 
 Regression checks:
 - If SSDP multicast fails, discovery should fall back to subnet scan + topology and still find rooms.
+
+#### 2.5) Discovery (advanced)
+
+- `sonos discover --all` includes invisible/bonded devices (useful for debugging)
+- `sonos discover --format json` prints structured results
+- `sonos discover --format tsv` prints tab-separated output
 
 ### 3) Volume + mute
 
@@ -87,7 +86,7 @@ Expected:
 
 ### 4) Grouping controls
 
-### 4.5) Group volume/mute
+### Group volume/mute
 
 Create a small temporary group (recommended: join `Pantry` to `Office`) and validate group-wide controls:
 

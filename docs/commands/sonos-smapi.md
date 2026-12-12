@@ -14,6 +14,8 @@ sonos smapi search     --service "<Service>" --category <cat> <query>
 sonos smapi browse     --service "<Service>" [--id <container>] [--recursive]
 ```
 
+All four commands support headerless `--format tsv` output. `services` prints name, auth, ID, service type, and secure URI. `categories` prints one category per line. `search` and `browse` print a 1-based index, item type, title, and ID.
+
 ## `sonos smapi services`
 
 Lists the Sonos music-service catalog available to the household/region. A listed service is not necessarily authenticated for local SMAPI search yet.

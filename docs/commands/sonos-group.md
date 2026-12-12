@@ -72,6 +72,8 @@ sonos group solo --name "Office"
 
 Controls the group fader, which scales every member proportionally. `set` accepts integers from 0 through 100.
 
+With `--format tsv`, `get` prints `volume` followed by a tab and the value.
+
 ```bash
 sonos group volume get --name "Living Room"
 sonos group volume set --name "Living Room" 18
@@ -80,6 +82,8 @@ sonos group volume set --name "Living Room" 18
 ## `sonos group mute`
 
 Mutes / unmutes the entire group (every member at once).
+
+With `--format tsv`, `get` prints `mute` followed by a tab and `true` or `false`.
 
 ```bash
 sonos group mute on     --name "Living Room"

@@ -177,8 +177,8 @@ func TestHandleStreamPipesYTDLPThroughFFmpeg(t *testing.T) {
 	ffmpeg := fakeFFmpegEchoStdin(t)
 	ytDLP := filepath.Join(t.TempDir(), "yt-dlp")
 	script := `#!/bin/sh
-[ "$#" -eq 9 ] && [ "$6" = "-o" ] && [ "$7" = "-" ] &&
-  [ "$8" = "--" ] && [ "$9" = "--version" ] || exit 1
+[ "$#" -eq 11 ] && [ "$6" = "-o" ] && [ "$7" = "-" ] && [ "$8" = "--ffmpeg-location" ] &&
+  [ "${10}" = "--" ] && [ "${11}" = "--version" ] || exit 1
 printf '%s' 'downloaded media'
 `
 	if err := os.WriteFile(ytDLP, []byte(script), 0o700); err != nil {
@@ -214,8 +214,8 @@ if [ "$5" = "-j" ]; then
 ` + infoJSON + `JSON
   exit
 fi
-[ "$#" -eq 9 ] && [ "$8" = "--load-info-json" ] || exit 1
-printf '%s\n' "$9" >> "$0.calls"
+[ "$#" -eq 11 ] && [ "${10}" = "--load-info-json" ] || exit 1
+printf '%s\n' "${11}" >> "$0.calls"
 printf '%s' 'audio'
 `
 	if err := os.WriteFile(ytDLP, []byte(script), 0o700); err != nil {
@@ -374,15 +374,15 @@ func TestHandleStreamRetriesEmptyInfoDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `#!/bin/sh
-[ "$#" -eq 9 ] || exit 1
-case "$8" in
+[ "$#" -eq 11 ] || exit 1
+case "${10}" in
   --load-info-json)
-    [ -f "$9" ] || exit 1
+    [ -f "${11}" ] || exit 1
     printf '%s\n' info >> "$0.calls"
     exit 1
     ;;
   --)
-    [ "$9" = "https://example.com/video" ] || exit 1
+    [ "${11}" = "https://example.com/video" ] || exit 1
     printf '%s\n' url >> "$0.calls"
     printf '%s' 'fresh audio'
     ;;

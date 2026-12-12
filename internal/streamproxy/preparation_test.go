@@ -191,10 +191,10 @@ if [ "$5" = "-j" ]; then
     exit 1
   fi
   printf '{"url":"https://media.example/audio","track":"%s"}\n' "$track"
-elif [ "$8" = "--load-info-json" ]; then
-  exec /bin/cat "$9"
-elif [ "$8" = "--" ]; then
-  printf 'URL fallback for %s' "${9##*/}"
+elif [ "${10}" = "--load-info-json" ]; then
+  exec /bin/cat "${11}"
+elif [ "${10}" = "--" ]; then
+  printf 'URL fallback for %s' "${11##*/}"
 else
   exit 1
 fi

@@ -119,6 +119,12 @@ func (c *Client) EnqueueSpotify(ctx context.Context, input string, opts EnqueueO
 			slog.Debug("spotify: AddURIToQueue", "uri", enqueuedURI, "metadata", meta)
 			first, err := c.AddURIToQueue(ctx, enqueuedURI, meta, desiredPos, opts.AsNext)
 			if err != nil {
+				// Only an explicit rejection proves the track was not queued. Trying the
+				// next form after a timeout could enqueue it twice.
+				var rejected *UPnPError
+				if !errors.As(err, &rejected) {
+					return 0, err
+				}
 				lastErr = err
 				continue
 			}

@@ -86,6 +86,7 @@ type playbackWriter struct {
 	io.Writer
 	input *leadInReader
 	srv   *Server
+	first bool
 	sent  bool
 }
 
@@ -94,7 +95,7 @@ func (w *playbackWriter) Write(p []byte) (int, error) {
 	if n > 0 && w.input.real && !w.sent {
 		w.sent = true
 		w.srv.mu.Lock()
-		w.srv.played = true
+		w.srv.played = w.srv.played || w.first // the speaker may prefetch later tracks
 		w.srv.mu.Unlock()
 	}
 	return n, err

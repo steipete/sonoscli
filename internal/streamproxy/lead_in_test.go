@@ -213,6 +213,42 @@ func TestServeDisconnectDuringLeadInStopsFFmpeg(t *testing.T) {
 	assertLeadInHealth(t, ctx, baseURL, HealthWaiting)
 }
 
+func TestServeDropsSourceThatNeverDeliversAudio(t *testing.T) {
+	t.Parallel()
+
+	ffmpeg := fakeLeadInFFmpeg(t)
+	leadInTestGate(t, ffmpeg+".before") // never removed: the source hangs
+	srv := NewServer(ServerConfig{FFmpegPath: ffmpeg})
+	srv.silence = []byte(testSilence)
+	srv.silenceInterval = 10 * time.Millisecond
+	srv.audioTimeout = 200 * time.Millisecond
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.handleTrackStream(w, r, srv.cfg.Tracks[0], nil)
+	}))
+	t.Cleanup(proxy.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	resp := openLeadInTestStream(t, ctx, proxy.URL, false)
+	defer func() { _ = resp.Body.Close() }()
+	if body, _ := io.ReadAll(resp.Body); !strings.HasPrefix(string(body), testSilence) || ctx.Err() != nil {
+		t.Fatalf("stream with a dead source stayed open: %d bytes, %v", len(body), ctx.Err())
+	}
+}
+
+func TestPrefetchedTrackDoesNotConfirmTheFirst(t *testing.T) {
+	t.Parallel()
+
+	srv := NewServer(ServerConfig{Tracks: []Track{{Path: "/1"}, {Path: "/2"}}})
+	for path, want := range map[string]bool{"/2": false, "/1": true} {
+		srv.played = false
+		input := &leadInReader{real: true}
+		out := &playbackWriter{Writer: io.Discard, input: input, srv: srv, first: path == srv.cfg.Tracks[0].Path}
+		if _, err := out.Write([]byte("audio")); err != nil || srv.played != want || !out.sent {
+			t.Fatalf("after audio of %s: played = %v, want %v (err %v)", path, srv.played, want, err)
+		}
+	}
+}
+
 func fakeLeadInFFmpeg(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ffmpeg")

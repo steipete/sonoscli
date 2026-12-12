@@ -22,11 +22,12 @@ type Server struct {
 	cfg             ServerConfig
 	silence         []byte
 	silenceInterval time.Duration
+	audioTimeout    time.Duration
 	mu              sync.Mutex
 	active          int
 	streams         sync.WaitGroup
 	lastActive      time.Time
-	played          bool
+	played          bool // real audio of the first track was sent
 	completed       map[string]bool
 }
 
@@ -35,6 +36,7 @@ func NewServer(cfg ServerConfig) *Server {
 	return &Server{
 		cfg:             cfg,
 		silenceInterval: time.Second,
+		audioTimeout:    45 * time.Second,
 		lastActive:      time.Now(),
 		completed:       make(map[string]bool),
 	}
@@ -259,13 +261,22 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 	if len(s.silence) > 0 {
 		input.timer = time.NewTimer(input.interval)
 	}
-	go func() { ready <- s.awaitMedia(ctx, track.Source, wait) }()
+	// The speaker waits as long as it receives silence, so a dead source needs our own limit.
+	giveUp := time.AfterFunc(s.audioTimeout, func() {
+		log.Printf("no audio from %q within %s", track.Source.URL, s.audioTimeout)
+		cancel()
+	})
+	go func() {
+		result := s.awaitMedia(ctx, track.Source, wait)
+		giveUp.Stop()
+		ready <- result
+	}()
 	defer func() {
 		cancel()
 		input.stop()
 	}()
 
-	output := &playbackWriter{Writer: writer, input: input, srv: s}
+	output := &playbackWriter{Writer: writer, input: input, srv: s, first: track.Path == s.cfg.Tracks[0].Path}
 	var copyErr error
 	if streamICY {
 		_, copyErr = writeICY(output, input, track.Source.DisplayTitle(), track.Source.URL)

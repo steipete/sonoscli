@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -34,7 +37,7 @@ func TestSearch_Tracks_ClientCredentials(t *testing.T) {
 			if r.Form.Get("grant_type") != "client_credentials" {
 				t.Fatalf("unexpected grant_type: %q", r.Form.Get("grant_type"))
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			writeJSON(t, w, map[string]any{
 				"access_token": "tok",
 				"token_type":   "Bearer",
 				"expires_in":   3600,
@@ -53,7 +56,7 @@ func TestSearch_Tracks_ClientCredentials(t *testing.T) {
 			if q.Get("limit") != "2" {
 				t.Fatalf("unexpected limit: %q", q.Get("limit"))
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			writeJSON(t, w, map[string]any{
 				"tracks": map[string]any{
 					"items": []any{
 						map[string]any{
@@ -171,7 +174,7 @@ func TestSearch_ParsesAllTypes(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/token":
 			atomic.AddInt32(&tokenCalls, 1)
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			writeJSON(t, w, map[string]any{
 				"access_token": "tok",
 				"token_type":   "Bearer",
 				"expires_in":   3600,
@@ -184,7 +187,7 @@ func TestSearch_ParsesAllTypes(t *testing.T) {
 			typ := q.Get("type")
 			switch typ {
 			case "album":
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(t, w, map[string]any{
 					"albums": map[string]any{
 						"items": []any{
 							map[string]any{
@@ -200,9 +203,10 @@ func TestSearch_ParsesAllTypes(t *testing.T) {
 					},
 				})
 			case "playlist":
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(t, w, map[string]any{
 					"playlists": map[string]any{
 						"items": []any{
+							nil,
 							map[string]any{
 								"id":   "p1",
 								"name": "Playlist 1",
@@ -217,7 +221,7 @@ func TestSearch_ParsesAllTypes(t *testing.T) {
 					},
 				})
 			case "show":
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(t, w, map[string]any{
 					"shows": map[string]any{
 						"items": []any{
 							map[string]any{
@@ -233,7 +237,7 @@ func TestSearch_ParsesAllTypes(t *testing.T) {
 					},
 				})
 			case "episode":
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(t, w, map[string]any{
 					"episodes": map[string]any{
 						"items": []any{
 							map[string]any{
@@ -291,4 +295,58 @@ func TestSearch_ParsesAllTypes(t *testing.T) {
 	if got := atomic.LoadInt32(&tokenCalls); got != 1 {
 		t.Fatalf("expected 1 token call, got %d", got)
 	}
+}
+
+func writeJSON(t *testing.T, w http.ResponseWriter, payload map[string]any) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		t.Error(err)
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSearch_ConcurrentTokenRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var tokenCalls atomic.Int32
+		release := make(chan struct{})
+		client := New("id", "secret", &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			var body string
+			switch r.URL.Path {
+			case "/api/token":
+				n := tokenCalls.Add(1)
+				<-release
+				body = fmt.Sprintf(`{"access_token":"token%d","token_type":"Type%d","expires_in":3600}`, n, n)
+			case "/v1/search":
+				auth := r.Header.Get("Authorization")
+				if auth != "Type1 token1" && auth != "Type2 token2" {
+					return nil, fmt.Errorf("unexpected authorization: %q", auth)
+				}
+				body = `{"tracks":{"items":[]}}`
+			default:
+				return nil, fmt.Errorf("unexpected path: %s", r.URL.Path)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})})
+
+		results := make(chan error, 2)
+		for range 2 {
+			go func() {
+				_, err := client.Search(t.Context(), "test", TypeTrack, 1, "")
+				results <- err
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		for range 2 {
+			if err := <-results; err != nil {
+				t.Error(err)
+			}
+		}
+	})
 }

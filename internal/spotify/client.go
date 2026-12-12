@@ -94,7 +94,8 @@ func (c *Client) Search(ctx context.Context, query string, typ SearchType, limit
 	}
 	market = strings.TrimSpace(market)
 
-	if err := c.ensureToken(ctx); err != nil {
+	authorization, err := c.authorization(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -115,7 +116,7 @@ func (c *Client) Search(ctx context.Context, query string, typ SearchType, limit
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", c.tokenType+" "+c.token)
+	req.Header.Set("Authorization", authorization)
 
 	resp, err := c.HTTP.Do(req) //nolint:gosec // Spotify API base URL is explicit client configuration.
 	if err != nil {
@@ -133,207 +134,108 @@ func (c *Client) Search(ctx context.Context, query string, typ SearchType, limit
 	}
 
 	switch typ {
-	case TypeTrack:
-		var sr struct {
-			Tracks struct {
-				Items []struct {
-					ID           string `json:"id"`
-					Name         string `json:"name"`
-					URI          string `json:"uri"`
-					ExternalURLs struct {
-						Spotify string `json:"spotify"`
-					} `json:"external_urls"`
-					Artists []struct {
-						Name string `json:"name"`
-					} `json:"artists"`
-					Album struct {
-						Name string `json:"name"`
-					} `json:"album"`
-				} `json:"items"`
-			} `json:"tracks"`
-		}
-		if err := json.Unmarshal(b, &sr); err != nil {
-			return nil, err
-		}
-		out := make([]Result, 0, len(sr.Tracks.Items))
-		for _, it := range sr.Tracks.Items {
-			artists := make([]string, 0, len(it.Artists))
-			for _, a := range it.Artists {
-				if a.Name != "" {
-					artists = append(artists, a.Name)
-				}
-			}
-			sub := strings.Join(artists, ", ")
-			if it.Album.Name != "" && sub != "" {
-				sub = sub + " — " + it.Album.Name
-			} else if it.Album.Name != "" {
-				sub = it.Album.Name
-			}
-			out = append(out, Result{
-				Type:     TypeTrack,
-				ID:       it.ID,
-				URI:      it.URI,
-				URL:      it.ExternalURLs.Spotify,
-				Title:    it.Name,
-				Subtitle: sub,
-			})
-		}
-		return out, nil
-	case TypeAlbum:
-		var sr struct {
-			Albums struct {
-				Items []struct {
-					ID           string `json:"id"`
-					Name         string `json:"name"`
-					URI          string `json:"uri"`
-					ExternalURLs struct {
-						Spotify string `json:"spotify"`
-					} `json:"external_urls"`
-					Artists []struct {
-						Name string `json:"name"`
-					} `json:"artists"`
-				} `json:"items"`
-			} `json:"albums"`
-		}
-		if err := json.Unmarshal(b, &sr); err != nil {
-			return nil, err
-		}
-		out := make([]Result, 0, len(sr.Albums.Items))
-		for _, it := range sr.Albums.Items {
-			artists := make([]string, 0, len(it.Artists))
-			for _, a := range it.Artists {
-				if a.Name != "" {
-					artists = append(artists, a.Name)
-				}
-			}
-			out = append(out, Result{
-				Type:     TypeAlbum,
-				ID:       it.ID,
-				URI:      it.URI,
-				URL:      it.ExternalURLs.Spotify,
-				Title:    it.Name,
-				Subtitle: strings.Join(artists, ", "),
-			})
-		}
-		return out, nil
-	case TypePlaylist:
-		var sr struct {
-			Playlists struct {
-				Items []struct {
-					ID           string `json:"id"`
-					Name         string `json:"name"`
-					URI          string `json:"uri"`
-					ExternalURLs struct {
-						Spotify string `json:"spotify"`
-					} `json:"external_urls"`
-					Owner struct {
-						DisplayName string `json:"display_name"`
-					} `json:"owner"`
-					Tracks struct {
-						Total int `json:"total"`
-					} `json:"tracks"`
-				} `json:"items"`
-			} `json:"playlists"`
-		}
-		if err := json.Unmarshal(b, &sr); err != nil {
-			return nil, err
-		}
-		out := make([]Result, 0, len(sr.Playlists.Items))
-		for _, it := range sr.Playlists.Items {
-			sub := strings.TrimSpace(it.Owner.DisplayName)
-			if it.Tracks.Total > 0 {
-				if sub != "" {
-					sub = fmt.Sprintf("%s — %d tracks", sub, it.Tracks.Total)
-				} else {
-					sub = fmt.Sprintf("%d tracks", it.Tracks.Total)
-				}
-			}
-			out = append(out, Result{
-				Type:     TypePlaylist,
-				ID:       it.ID,
-				URI:      it.URI,
-				URL:      it.ExternalURLs.Spotify,
-				Title:    it.Name,
-				Subtitle: sub,
-			})
-		}
-		return out, nil
-	case TypeShow:
-		var sr struct {
-			Shows struct {
-				Items []struct {
-					ID           string `json:"id"`
-					Name         string `json:"name"`
-					URI          string `json:"uri"`
-					ExternalURLs struct {
-						Spotify string `json:"spotify"`
-					} `json:"external_urls"`
-					Publisher string `json:"publisher"`
-				} `json:"items"`
-			} `json:"shows"`
-		}
-		if err := json.Unmarshal(b, &sr); err != nil {
-			return nil, err
-		}
-		out := make([]Result, 0, len(sr.Shows.Items))
-		for _, it := range sr.Shows.Items {
-			out = append(out, Result{
-				Type:     TypeShow,
-				ID:       it.ID,
-				URI:      it.URI,
-				URL:      it.ExternalURLs.Spotify,
-				Title:    it.Name,
-				Subtitle: strings.TrimSpace(it.Publisher),
-			})
-		}
-		return out, nil
-	case TypeEpisode:
-		var sr struct {
-			Episodes struct {
-				Items []struct {
-					ID           string `json:"id"`
-					Name         string `json:"name"`
-					URI          string `json:"uri"`
-					ExternalURLs struct {
-						Spotify string `json:"spotify"`
-					} `json:"external_urls"`
-					Show struct {
-						Name string `json:"name"`
-					} `json:"show"`
-				} `json:"items"`
-			} `json:"episodes"`
-		}
-		if err := json.Unmarshal(b, &sr); err != nil {
-			return nil, err
-		}
-		out := make([]Result, 0, len(sr.Episodes.Items))
-		for _, it := range sr.Episodes.Items {
-			out = append(out, Result{
-				Type:     TypeEpisode,
-				ID:       it.ID,
-				URI:      it.URI,
-				URL:      it.ExternalURLs.Spotify,
-				Title:    it.Name,
-				Subtitle: strings.TrimSpace(it.Show.Name),
-			})
-		}
-		return out, nil
+	case TypeTrack, TypeAlbum, TypePlaylist, TypeShow, TypeEpisode:
 	default:
 		return nil, fmt.Errorf("unsupported type: %s", typ)
 	}
+
+	var sections map[string]json.RawMessage
+	if err := json.Unmarshal(b, &sections); err != nil {
+		return nil, err
+	}
+	var page struct {
+		Items []*searchItem `json:"items"`
+	}
+	if section, ok := sections[string(typ)+"s"]; ok {
+		if err := json.Unmarshal(section, &page); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]Result, 0, len(page.Items))
+	for _, item := range page.Items {
+		if item != nil {
+			out = append(out, item.result(typ))
+		}
+	}
+	return out, nil
 }
 
-func (c *Client) ensureToken(ctx context.Context) error {
+type searchItem struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	URI          string `json:"uri"`
+	ExternalURLs struct {
+		Spotify string `json:"spotify"`
+	} `json:"external_urls"`
+	Artists []struct {
+		Name string `json:"name"`
+	} `json:"artists"`
+	Album struct {
+		Name string `json:"name"`
+	} `json:"album"`
+	Owner struct {
+		DisplayName string `json:"display_name"`
+	} `json:"owner"`
+	Tracks struct {
+		Total int `json:"total"`
+	} `json:"tracks"`
+	Publisher string `json:"publisher"`
+	Show      struct {
+		Name string `json:"name"`
+	} `json:"show"`
+}
+
+func (i *searchItem) result(typ SearchType) Result {
+	var subtitle, detail string
+	switch typ {
+	case TypeTrack, TypeAlbum:
+		var artists []string
+		for _, artist := range i.Artists {
+			if artist.Name != "" {
+				artists = append(artists, artist.Name)
+			}
+		}
+		subtitle = strings.Join(artists, ", ")
+		if typ == TypeTrack {
+			detail = i.Album.Name
+		}
+	case TypePlaylist:
+		subtitle = strings.TrimSpace(i.Owner.DisplayName)
+		if i.Tracks.Total > 0 {
+			detail = fmt.Sprintf("%d tracks", i.Tracks.Total)
+		}
+	case TypeShow:
+		subtitle = strings.TrimSpace(i.Publisher)
+	case TypeEpisode:
+		subtitle = strings.TrimSpace(i.Show.Name)
+	}
+	if subtitle == "" {
+		subtitle = detail
+	} else if detail != "" {
+		subtitle += " — " + detail
+	}
+	return Result{
+		Type:     typ,
+		ID:       i.ID,
+		URI:      i.URI,
+		URL:      i.ExternalURLs.Spotify,
+		Title:    i.Name,
+		Subtitle: subtitle,
+	}
+}
+
+func (c *Client) authorization(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	if c.token != "" && time.Until(c.expiresAt) > 30*time.Second {
+		authorization := c.tokenType + " " + c.token
 		c.mu.Unlock()
-		return nil
+		return authorization, nil
 	}
 	c.mu.Unlock()
 
 	token, tokenType, expiresIn, err := c.fetchClientCredentialsToken(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	c.mu.Lock()
@@ -343,7 +245,7 @@ func (c *Client) ensureToken(ctx context.Context) error {
 		c.tokenType = strings.TrimSpace(tokenType)
 	}
 	c.expiresAt = time.Now().Add(time.Duration(expiresIn) * time.Second)
-	return nil
+	return c.tokenType + " " + c.token, nil
 }
 
 func (c *Client) fetchClientCredentialsToken(ctx context.Context) (token string, tokenType string, expiresIn int, err error) {

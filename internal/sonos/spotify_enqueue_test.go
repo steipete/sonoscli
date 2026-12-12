@@ -2,6 +2,7 @@ package sonos
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -247,4 +248,19 @@ func enqueueMissingPositionMessage(err error) bool {
 		}
 	}
 	return true
+}
+
+func TestClientEnqueueSpotify_StopsAfterAmbiguousFailure(t *testing.T) {
+	addCalls := 0
+	c := &Client{IP: "192.0.2.1", HTTP: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		addCalls++
+		return nil, context.DeadlineExceeded
+	})}}
+	_, err := c.EnqueueSpotify(t.Context(), "spotify:track:abc123", EnqueueOptions{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the timeout", err)
+	}
+	if addCalls != 1 {
+		t.Fatalf("sent %d AddURIToQueue requests, want 1: the first may have been applied", addCalls)
+	}
 }

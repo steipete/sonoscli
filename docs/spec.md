@@ -51,6 +51,8 @@ SSDP can be unreliable on some networks (multicast blocked, flaky Wi‑Fi), so w
 
 All calls are HTTP POST SOAP requests to `http://<speaker-ip>:1400/.../Control`.
 
+For local HTTP timeouts, the curl fallback bypasses proxies and can retry requests that timed out before sending. HTTP GET/HEAD and SOAP actions beginning with `Get`, `Browse`, or `List` can also be retried after sending. A timeout on a mutating action that may have reached the speaker reports that the action may have been applied.
+
 Key services/actions:
 
 - `ZoneGroupTopology`:
@@ -91,6 +93,8 @@ Key services/actions:
 
 - `sonos volume get|set --name "<Room>" <0-100>`
 - `sonos mute get|on|off|toggle --name "<Room>"`
+
+Room and group volume reads fail on missing or malformed values. Room and group mute reads fail if the response omits the mute state.
 
 ### Queue
 

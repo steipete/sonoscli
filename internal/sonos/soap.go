@@ -8,8 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,6 +28,10 @@ func (e *UPnPError) Error() string {
 }
 
 func soapCall(ctx context.Context, httpClient *http.Client, endpointURL, serviceURN, action string, args map[string]string) (map[string]string, error) {
+	readOnly := strings.HasPrefix(action, "Get") || strings.HasPrefix(action, "Browse") || strings.HasPrefix(action, "List")
+	if readOnly {
+		ctx = context.WithValue(ctx, readOnlySOAPKey{}, true)
+	}
 	body := buildSOAPEnvelope(serviceURN, action, args)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
 	if err != nil {
@@ -46,6 +51,9 @@ func soapCall(ctx context.Context, httpClient *http.Client, endpointURL, service
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
+		if !readOnly && isTimeoutLike(err) {
+			return nil, actionMayHaveBeenApplied(err)
+		}
 		return nil, err
 	}
 	slog.Debug("soap: response", "action", action, "endpoint", endpointURL, "status", resp.StatusCode, "bytes", len(raw), "elapsed", time.Since(start).String()) //nolint:gosec // Debug log for local device endpoint diagnostics.
@@ -71,28 +79,25 @@ func buildSOAPEnvelope(serviceURN, action string, args map[string]string) []byte
 	b.WriteString(` xmlns:u="`)
 	b.WriteString(xmlEscapeAttr(serviceURN))
 	b.WriteString(`">`)
-
-	keys := make([]string, 0, len(args))
-	for k := range args {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		v := args[k]
-		b.WriteString("<")
-		b.WriteString(xmlEscapeTag(k))
-		b.WriteString(">")
-		b.WriteString(xmlEscapeText(v))
-		b.WriteString("</")
-		b.WriteString(xmlEscapeTag(k))
-		b.WriteString(">")
-	}
-
+	writeSOAPArgs(&b, args)
 	b.WriteString(`</u:`)
 	b.WriteString(action)
 	b.WriteString(`>`)
 	b.WriteString(`</s:Body></s:Envelope>`)
 	return []byte(b.String())
+}
+
+func writeSOAPArgs(b *strings.Builder, args map[string]string) {
+	for _, key := range slices.Sorted(maps.Keys(args)) {
+		tag := xmlEscapeTag(key)
+		b.WriteString("<")
+		b.WriteString(tag)
+		b.WriteString(">")
+		b.WriteString(xmlEscapeText(args[key]))
+		b.WriteString("</")
+		b.WriteString(tag)
+		b.WriteString(">")
+	}
 }
 
 func parseSOAPResponse(raw []byte) (map[string]string, error) {

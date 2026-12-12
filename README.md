@@ -203,6 +203,7 @@ List / delete scenes:
 ```
 
 Scenes are stored in your user config dir as `sonoscli/scenes.json` (e.g. `~/.config/sonoscli/scenes.json` on macOS/Linux).
+If a speaker fails to report its volume or mute state, the save fails and preserves the previous scene file.
 
 ## Favorites
 
@@ -372,7 +373,7 @@ Play from a search query (shortcut for SMAPI search + open):
 ./sonos play spotify --name "Office" --category albums "gareth emery"
 ```
 
-SMAPI tokens are stored under your user config dir as `sonoscli/smapi_tokens.json` (e.g. `~/.config/sonoscli/smapi_tokens.json` on macOS/Linux).
+SMAPI tokens are stored under your user config dir as `sonoscli/smapi_tokens.json` (e.g. `~/.config/sonoscli/smapi_tokens.json` on macOS/Linux). When a service supplies refreshed credentials, `sonoscli` saves them before retrying the request once.
 
 Search via Spotify Web API (prints playable URIs):
 
@@ -484,7 +485,7 @@ Snake-case aliases (`default_room`, `default_timeout`) are accepted too.
   - The default timeout is `15s`. Use `sonos config set defaultTimeout 20s` to make a longer timeout sticky, or pass `--timeout 5s` in scripts that should fail fast.
   - Run `sonos --debug discover` to see whether SSDP multicast is timing out and whether topology calls are slow.
 - Discovery / SOAP calls hang or time out on your network:
-  - `sonoscli` retries local Sonos HTTP/SOAP calls via `curl` as a workaround for some network/firmware quirks.
+  - `sonoscli` can retry local HTTP/SOAP timeouts via `curl`, bypassing proxy settings. It retries reads and requests that timed out before sending. If a command may have reached the speaker, the error says the action may have been applied. Check the speaker state before trying again.
 - Commands fail with UPnP/SOAP errors:
   - Verify you can reach `http://<speaker-ip>:1400/` from this machine.
   - Try targeting by `--name` (it resolves the coordinator).

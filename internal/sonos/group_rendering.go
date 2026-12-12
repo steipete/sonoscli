@@ -49,7 +49,7 @@ func (c *Client) GetGroupMute(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return resp["CurrentMute"] == "1", nil
+	return parseCurrentMute(resp)
 }
 
 func (c *Client) SetGroupMute(ctx context.Context, mute bool) error {

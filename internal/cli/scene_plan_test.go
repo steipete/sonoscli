@@ -189,7 +189,7 @@ func TestPlanSceneApply(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got []string
-			for _, change := range plan.groups {
+			for _, change := range slices.Concat(plan.leaves, plan.joins) {
 				if change.joinUUID == "" {
 					got = append(got, "leave "+change.room.UUID)
 				} else {

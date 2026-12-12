@@ -19,9 +19,11 @@ type sceneLevelChange struct {
 	device scenes.SceneDevice
 }
 
+// sceneApplyPlan is executed in field order.
 type sceneApplyPlan struct {
-	groups []sceneGroupChange
+	leaves []sceneGroupChange
 	levels []sceneLevelChange
+	joins  []sceneGroupChange
 }
 
 type sceneLiveRoom struct {
@@ -63,7 +65,6 @@ func planSceneApply(scene scenes.Scene, top sonos.Topology, onlyUUID string) (sc
 		return sceneApplyPlan{}, fmt.Errorf("room %q is not part of scene %q", name, scene.Name)
 	}
 
-	var joins []sceneGroupChange
 	for _, uuid := range slices.Sorted(maps.Keys(rooms)) {
 		if onlyUUID != "" && uuid != onlyUUID {
 			continue
@@ -75,13 +76,12 @@ func planSceneApply(scene scenes.Scene, top sonos.Topology, onlyUUID string) (sc
 		}
 		// A moving coordinator leaves first so its former group keeps playing.
 		if target == uuid || (room.coordinatorUUID == uuid && room.hasGroupmates) {
-			plan.groups = append(plan.groups, sceneGroupChange{room: room.Member})
+			plan.leaves = append(plan.leaves, sceneGroupChange{room: room.Member})
 		}
 		if target != uuid {
-			joins = append(joins, sceneGroupChange{room: room.Member, joinUUID: target})
+			plan.joins = append(plan.joins, sceneGroupChange{room: room.Member, joinUUID: target})
 		}
 	}
-	plan.groups = append(plan.groups, joins...)
 	return plan, nil
 }
 

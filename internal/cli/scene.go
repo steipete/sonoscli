@@ -264,20 +264,18 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			for _, change := range plan.groups {
-				c := newSceneSpeakerClient(change.room.IP, flags.Timeout)
-				if change.joinUUID == "" {
-					if err := c.LeaveGroup(cmd.Context()); err != nil {
-						return fmt.Errorf("leave group for %s: %w", change.room.Name, err)
-					}
-				} else if err := c.JoinGroup(cmd.Context(), change.joinUUID); err != nil {
-					return fmt.Errorf("join group for %s: %w", change.room.Name, err)
-				}
+			if err := regroupSceneRooms(cmd.Context(), flags.Timeout, plan.leaves); err != nil {
+				return err
 			}
+			// Rooms keep their own volume and mute when they join, so set both before
+			// a loud room can start playing with its new group.
 			for _, change := range plan.levels {
 				if err := restoreSceneLevels(cmd.Context(), newSceneSpeakerClient(change.ip, flags.Timeout), change.device); err != nil {
 					return err
 				}
+			}
+			if err := regroupSceneRooms(cmd.Context(), flags.Timeout, plan.joins); err != nil {
+				return err
 			}
 
 			return writeOK(cmd, flags, "scene.apply", map[string]any{"name": scene.Name, "only": onlyName})
@@ -286,6 +284,20 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 
 	cmd.Flags().StringVar(&only, "only", "", "Apply grouping, volume, and mute to a single saved room")
 	return cmd
+}
+
+func regroupSceneRooms(ctx context.Context, timeout time.Duration, changes []sceneGroupChange) error {
+	for _, change := range changes {
+		c := newSceneSpeakerClient(change.room.IP, timeout)
+		if change.joinUUID == "" {
+			if err := c.LeaveGroup(ctx); err != nil {
+				return fmt.Errorf("leave group for %s: %w", change.room.Name, err)
+			}
+		} else if err := c.JoinGroup(ctx, change.joinUUID); err != nil {
+			return fmt.Errorf("join group for %s: %w", change.room.Name, err)
+		}
+	}
+	return nil
 }
 
 // restoreSceneLevels never lets a room play louder than both its current and its

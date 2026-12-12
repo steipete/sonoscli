@@ -3,8 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/sonos"
@@ -29,67 +31,72 @@ func (f *fakeGroupingClient) LeaveGroup(ctx context.Context) error {
 	return f.leaveErr
 }
 
-func TestGroupJoinByName(t *testing.T) {
-	flags := &rootFlags{Name: "Bedroom", Timeout: 2 * time.Second}
-	cmd := newGroupJoinCmd(flags)
+func TestGroupJoinRefreshesDestination(t *testing.T) {
+	for _, tt := range []struct {
+		name, ip string
+	}{
+		{"by name", ""},
+		{"by IP", testKitchenIP},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stale := testRoomTopology()
+				stale.ResponderIP = testCoordinatorIP
+				if tt.ip == "" {
+					stubCLITopology(t, stale)
+				} else {
+					stubDirectTopology(t, tt.ip)
+				}
+				fresh := testRoomTopology()
+				den := fresh.Groups[0].Members[1]
+				fresh.Groups[0].Members = fresh.Groups[0].Members[:1]
+				fresh.Groups = append(fresh.Groups, sonos.Group{ID: "den", Coordinator: den, Members: []sonos.Member{den}})
 
-	top := sonos.Topology{
-		Groups: []sonos.Group{
-			{
-				ID: "G1",
-				Coordinator: sonos.Member{
-					Name:          "Living Room",
-					IP:            "192.168.1.10",
-					UUID:          "RINCON_LR1400",
-					IsCoordinator: true,
-				},
-				Members: []sonos.Member{
-					{Name: "Living Room", IP: "192.168.1.10", UUID: "RINCON_LR1400", IsCoordinator: true, IsVisible: true},
-					{Name: "Kitchen", IP: "192.168.1.11", UUID: "RINCON_K1400", IsVisible: true},
-				},
-			},
-			{
-				ID: "G2",
-				Coordinator: sonos.Member{
-					Name:          "Bedroom",
-					IP:            "192.168.1.20",
-					UUID:          "RINCON_BED1400",
-					IsCoordinator: true,
-				},
-				Members: []sonos.Member{
-					{Name: "Bedroom", IP: "192.168.1.20", UUID: "RINCON_BED1400", IsCoordinator: true, IsVisible: true},
-				},
-			},
-		},
-	}
+				requests := make(chan string, 4)
+				stubSonosHTTP(t, func(r *http.Request) (*http.Response, error) {
+					ip := r.URL.Hostname()
+					requests <- ip
+					if !strings.Contains(r.Header.Get("SOAPACTION"), "#GetZoneGroupState") {
+						t.Errorf("unexpected topology request: %s %s", r.URL, r.Header.Get("SOAPACTION"))
+					}
+					if ip == testDenIP || tt.ip == "" {
+						time.Sleep(20 * time.Millisecond)
+					}
+					if ip == testDenIP {
+						return topologyResponse(fresh), nil
+					}
+					return topologyResponse(stale), nil
+				})
+				orig := newGroupingClient
+				t.Cleanup(func() { newGroupingClient = orig })
+				client := &fakeGroupingClient{}
+				newGroupingClient = func(ip string, _ time.Duration) groupingClient {
+					if ip != testKitchenIP {
+						t.Errorf("join sent to %s, want %s", ip, testKitchenIP)
+					}
+					return client
+				}
 
-	origGC := newGroupingClient
-	t.Cleanup(func() {
-		newGroupingClient = origGC
-	})
-
-	stubCLITopology(t, top)
-	fakeClient := &fakeGroupingClient{}
-	newGroupingClient = func(ip string, timeout time.Duration) groupingClient {
-		if ip != "192.168.1.20" {
-			t.Fatalf("unexpected joiner ip: %s", ip)
-		}
-		return fakeClient
-	}
-
-	cmd.SetArgs([]string{"--to", "Kitchen"})
-	cmd.SetOut(newDiscardWriter())
-	cmd.SetErr(newDiscardWriter())
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if fakeClient.joinCalls != 1 {
-		t.Fatalf("expected 1 join call, got %d", fakeClient.joinCalls)
-	}
-	if fakeClient.joinedUUID != "RINCON_LR1400" {
-		t.Fatalf("unexpected coordinator uuid: %q", fakeClient.joinedUUID)
+				cmd := newGroupJoinCmd(&rootFlags{Name: "Kitchen", IP: tt.ip, Timeout: time.Second})
+				cmd.SetArgs([]string{"--to", "De"})
+				cmd.SetOut(newDiscardWriter())
+				start := time.Now()
+				if err := cmd.ExecuteContext(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				close(requests)
+				got := make(map[string]int)
+				for ip := range requests {
+					got[ip]++
+				}
+				if len(got) != 2 || got[testDenIP] != 1 || got[testKitchenIP] != 1 || time.Since(start) != 20*time.Millisecond {
+					t.Fatalf("topology requests = %v after %s, want one per room in one round trip", got, time.Since(start))
+				}
+				if client.joinCalls != 1 || client.joinedUUID != den.UUID {
+					t.Fatalf("join calls = %d to %s, want one to %s", client.joinCalls, client.joinedUUID, den.UUID)
+				}
+			})
+		})
 	}
 }
 
@@ -478,14 +485,14 @@ func TestGroupStatusOmitsInvisibleOnlyGroupsAndEmitsMemberArrays(t *testing.T) {
 	}
 }
 
-func TestGroupBreakupWaitsForTheMajorityView(t *testing.T) {
+func TestGroupBreakupCollectsHouseholdReplies(t *testing.T) {
 	den := sonos.Member{Name: "Den", IP: "192.0.2.10", UUID: "RINCON_DEN", IsVisible: true, IsCoordinator: true}
 	for _, action := range []string{"solo", "dissolve"} {
 		t.Run(action, func(t *testing.T) {
 			stubCLITopology(t, sonos.Topology{})
 			discoverTopology = func(_ context.Context, opts sonos.TopologyOptions) (sonos.Topology, error) {
 				if opts.Match != nil {
-					t.Error("accepts the first answer instead of the view most speakers share")
+					t.Error("accepts the first answer before collecting household replies")
 				}
 				return sonos.Topology{Groups: []sonos.Group{{Coordinator: den, Members: []sonos.Member{den}}}}, nil
 			}

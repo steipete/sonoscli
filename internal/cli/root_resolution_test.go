@@ -3,11 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/appconfig"
@@ -76,14 +79,23 @@ func testRoomTopology() sonos.Topology {
 }
 
 func testTopologyResponse() *http.Response {
-	zgs := `<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_COORD1400" ID="G1">` +
-		`<ZoneGroupMember ZoneName="Living Room" UUID="RINCON_COORD1400" Location="http://` + testCoordinatorIP + `:1400/xml/device_description.xml" />` +
-		`<ZoneGroupMember ZoneName="Den" UUID="RINCON_DEN1400" Location="http://` + testDenIP + `:1400/xml/device_description.xml" />` +
-		`</ZoneGroup><ZoneGroup Coordinator="RINCON_KITCHEN1400" ID="G2">` +
-		`<ZoneGroupMember ZoneName="Kitchen" UUID="RINCON_KITCHEN1400" Location="http://` + testKitchenIP + `:1400/xml/device_description.xml" />` +
-		`</ZoneGroup></ZoneGroups></ZoneGroupState>`
+	return topologyResponse(testRoomTopology())
+}
+
+func topologyResponse(top sonos.Topology) *http.Response {
+	var zgs strings.Builder
+	zgs.WriteString("<ZoneGroupState><ZoneGroups>")
+	for _, g := range top.Groups {
+		_, _ = fmt.Fprintf(&zgs, `<ZoneGroup Coordinator=%q ID=%q>`, g.Coordinator.UUID, g.ID)
+		for _, m := range g.Members {
+			_, _ = fmt.Fprintf(&zgs, `<ZoneGroupMember ZoneName=%q UUID=%q Location="http://%s:1400/xml/device_description.xml" />`,
+				m.Name, m.UUID, m.IP)
+		}
+		zgs.WriteString("</ZoneGroup>")
+	}
+	zgs.WriteString("</ZoneGroups></ZoneGroupState>")
 	return httpResponse(200, soapActionResponse("urn:schemas-upnp-org:service:ZoneGroupTopology:1",
-		"GetZoneGroupState", "<ZoneGroupState><![CDATA["+zgs+"]]></ZoneGroupState>"))
+		"GetZoneGroupState", "<ZoneGroupState><![CDATA["+zgs.String()+"]]></ZoneGroupState>"))
 }
 
 func stubCLITopology(t *testing.T, top sonos.Topology) {
@@ -156,5 +168,60 @@ func TestResolveTargetCoordinatorByNameUsesOneTopology(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("topology calls = %d, want one per command", calls)
+	}
+}
+
+func TestPlayByNameRefreshesGroup(t *testing.T) {
+	for _, tt := range []struct {
+		name, coordinator string
+		elapsed           time.Duration
+	}{
+		{"own reply", testKitchenIP, 0},
+		{"no reply", testCoordinatorIP, 2 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stale := testRoomTopology()
+				stale.ResponderIP = testCoordinatorIP
+				stubCLITopology(t, stale)
+				fresh := testRoomTopology()
+				den := fresh.Groups[0].Members[1]
+				fresh.Groups[0].Members = fresh.Groups[0].Members[:1]
+				fresh.Groups[1].Members = append(fresh.Groups[1].Members, den)
+
+				var calls []string
+				stubSonosHTTP(t, func(r *http.Request) (*http.Response, error) {
+					ip := r.URL.Hostname()
+					_, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+					calls = append(calls, action+" "+ip)
+					if action == "GetZoneGroupState" {
+						if tt.elapsed > 0 {
+							<-r.Context().Done()
+							return nil, r.Context().Err()
+						}
+						return topologyResponse(fresh), nil
+					}
+					return httpResponse(200, soapActionResponse("urn:schemas-upnp-org:service:AVTransport:1", "Play", "")), nil
+				})
+
+				orig := loadAppConfig
+				t.Cleanup(func() { loadAppConfig = orig })
+				loadAppConfig = func() (appconfig.Config, error) { return appconfig.Config{}, nil }
+				cmd, _, err := newRootCmd()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd.SetArgs([]string{"play", "--name", "Den"})
+				cmd.SetOut(newDiscardWriter())
+				start := time.Now()
+				if err := cmd.ExecuteContext(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				want := []string{"GetZoneGroupState " + testDenIP, "Play " + tt.coordinator}
+				if !slices.Equal(calls, want) || time.Since(start) != tt.elapsed {
+					t.Fatalf("calls = %v after %s, want %v after %s", calls, time.Since(start), want, tt.elapsed)
+				}
+			})
+		})
 	}
 }

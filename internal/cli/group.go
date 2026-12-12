@@ -132,6 +132,9 @@ func newGroupJoinCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if strings.TrimSpace(flags.IP) != "" {
+				top = refreshRoomGroups(cmd.Context(), top, flags.Timeout, to)
+			}
 
 			joiner, err := top.FindRoom(flags.target())
 			if err != nil {
@@ -215,7 +218,7 @@ func newGroupSoloCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			// Breaking up a group on a stale view would hit the wrong rooms, so wait for the vote.
+			// Collect replies from the whole group before changing any rooms.
 			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
@@ -370,7 +373,7 @@ func newGroupDissolveCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			// Breaking up a group on a stale view would hit the wrong rooms, so wait for the vote.
+			// Collect replies from the whole group before changing any rooms.
 			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err

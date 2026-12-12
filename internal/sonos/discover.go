@@ -120,6 +120,9 @@ func discoverTopology(ctx context.Context, timeout time.Duration, match func(Top
 		window = timeout / 2
 	}
 	search := searchTopologies(ctx, timeout, window, match)
+	if search.matched != nil {
+		return search.matched.WithOwnGroups(search.replies), nil, nil
+	}
 	var hidden Topology
 	if len(search.replies) > 0 {
 		top := chooseTopology(search.replies)
@@ -171,6 +174,7 @@ type topologyReply struct {
 
 type topologySearch struct {
 	replies     []Topology
+	matched     *Topology
 	responses   []ssdpResult
 	err         error
 	topologyErr error
@@ -249,7 +253,7 @@ func searchTopologies(ctx context.Context, timeout, window time.Duration, match 
 			}
 			collected.replies = append(collected.replies, reply.Topology)
 			if match != nil && authoritative(reply.Topology) && match(reply.Topology) {
-				collected.replies = []Topology{reply.Topology}
+				collected.matched = &reply.Topology
 				return collected
 			}
 		}
@@ -267,41 +271,33 @@ func authoritative(top Topology) bool {
 	return hasMember(top, func(m Member) bool { return m.IsVisible && m.IP == top.ResponderIP })
 }
 
-// chooseTopology returns the view most speakers agree on, not the largest one: an
-// unbonded, invisible speaker can keep a stale topology with rooms that are long gone.
+// An unbonded, invisible speaker can report rooms that are long gone.
 func chooseTopology(replies []Topology) Topology {
 	visible := slices.DeleteFunc(slices.Clone(replies), func(t Topology) bool { return !authoritative(t) })
+	candidates := replies
 	if len(visible) > 0 {
-		replies = visible
+		candidates = visible
 	}
 	votes := make(map[string]int)
-	for _, top := range replies {
+	for _, top := range candidates {
 		votes[top.memberKey()]++
-		votes[top.groupingKey()]++
 	}
-	return slices.MaxFunc(replies, func(a, b Topology) int {
+	base := slices.MaxFunc(candidates, func(a, b Topology) int {
+		aKey, bKey := a.memberKey(), b.memberKey()
 		return cmp.Or(
-			cmp.Compare(votes[a.memberKey()], votes[b.memberKey()]),
-			cmp.Compare(strings.Count(a.memberKey(), "\n"), strings.Count(b.memberKey(), "\n")),
-			cmp.Compare(votes[a.groupingKey()], votes[b.groupingKey()]),
+			cmp.Compare(votes[aKey], votes[bKey]),
+			cmp.Compare(strings.Count(aKey, "\n"), strings.Count(bKey, "\n")),
 			cmp.Compare(b.ResponderIP, a.ResponderIP),
 		)
 	})
+	return base.WithOwnGroups(replies)
 }
 
 func (t Topology) memberKey() string {
-	return t.key(func(_ Group, m Member) string { return m.IP })
-}
-
-func (t Topology) groupingKey() string {
-	return t.key(func(g Group, m Member) string { return m.IP + " in " + g.Coordinator.IP })
-}
-
-func (t Topology) key(describe func(Group, Member) string) string {
 	var parts []string
 	for _, g := range t.Groups {
 		for _, m := range g.Members {
-			parts = append(parts, describe(g, m))
+			parts = append(parts, m.IP)
 		}
 	}
 	slices.Sort(parts)

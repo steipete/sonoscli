@@ -100,10 +100,7 @@ func (c *Client) EnqueueSpotify(ctx context.Context, input string, opts EnqueueO
 		return 0, fmt.Errorf("not a Spotify URI/link: %q", input)
 	}
 
-	desiredPos := opts.Position
-	if desiredPos < 0 {
-		desiredPos = 0
-	}
+	desiredPos := max(opts.Position, 0)
 
 	itemClass, itemIDKey, uriPrefixes := spotifySonosMagic(ref.Kind)
 	if itemClass == "" {
@@ -121,8 +118,7 @@ func (c *Client) EnqueueSpotify(ctx context.Context, input string, opts EnqueueO
 			if err != nil {
 				// Only an explicit rejection proves the track was not queued. Trying the
 				// next form after a timeout could enqueue it twice.
-				var rejected *UPnPError
-				if !errors.As(err, &rejected) {
+				if _, ok := errors.AsType[*UPnPError](err); !ok {
 					return 0, err
 				}
 				lastErr = err

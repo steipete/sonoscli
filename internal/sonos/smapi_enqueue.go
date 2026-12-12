@@ -20,10 +20,7 @@ func (c *Client) EnqueueSMAPIItem(ctx context.Context, svc MusicServiceDescripto
 		return 0, errors.New("smapi service id is required")
 	}
 
-	desiredPos := opts.Position
-	if desiredPos < 0 {
-		desiredPos = 0
-	}
+	desiredPos := max(opts.Position, 0)
 
 	title := strings.TrimSpace(opts.Title)
 	if title == "" {

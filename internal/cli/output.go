@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"strings"
 	"text/tabwriter"
 
@@ -79,8 +80,6 @@ func writeOK(cmd *cobra.Command, flags *rootFlags, action string, extra map[stri
 		"ok":     true,
 		"action": action,
 	}
-	for k, v := range extra {
-		out[k] = v
-	}
+	maps.Copy(out, extra)
 	return writeJSON(cmd, out)
 }

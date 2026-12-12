@@ -35,8 +35,7 @@ func (c *Client) Stop(ctx context.Context) error {
 // In that case, this is treated as a successful no-op.
 func (c *Client) StopOrNoop(ctx context.Context) error {
 	if err := c.Stop(ctx); err != nil {
-		var upnpErr *UPnPError
-		if errors.As(err, &upnpErr) && upnpErr.Code == "701" {
+		if upnpErr, ok := errors.AsType[*UPnPError](err); ok && upnpErr.Code == "701" {
 			return nil
 		}
 		return err
@@ -65,8 +64,7 @@ func (c *Client) Previous(ctx context.Context) error {
 // to restarting the current track by seeking to 0:00:00.
 func (c *Client) PreviousOrRestart(ctx context.Context) error {
 	if err := c.Previous(ctx); err != nil {
-		var upnpErr *UPnPError
-		if errors.As(err, &upnpErr) {
+		if upnpErr, ok := errors.AsType[*UPnPError](err); ok {
 			// Observed on some sources (e.g. Spotify): Previous returns a UPnP error
 			// instead of restarting the current track like the Sonos controller does.
 			// 701 = Transition not available

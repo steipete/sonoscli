@@ -1,10 +1,11 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,7 +117,7 @@ func newSceneSaveCmd(flags *rootFlags) *cobra.Command {
 				if len(memberUUIDs) == 0 {
 					continue // an unbonded sub or satellite is not a room
 				}
-				sort.Strings(memberUUIDs)
+				slices.Sort(memberUUIDs)
 				scene.Groups = append(scene.Groups, scenes.SceneGroup{
 					ID:              g.ID,
 					CoordinatorUUID: coord.UUID,
@@ -154,7 +155,7 @@ func newSceneSaveCmd(flags *rootFlags) *cobra.Command {
 					})
 				}
 			}
-			sort.Slice(scene.Devices, func(i, j int) bool { return scene.Devices[i].UUID < scene.Devices[j].UUID })
+			slices.SortFunc(scene.Devices, func(a, b scenes.SceneDevice) int { return cmp.Compare(a.UUID, b.UUID) })
 
 			if err := store.Put(scene); err != nil {
 				return err

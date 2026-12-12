@@ -354,10 +354,7 @@ func completeSMAPIAuth(
 	if wait < interval {
 		// If the user is waiting only a short time, poll more frequently so the
 		// command can still succeed before the deadline.
-		interval = wait / 5
-		if interval < 10*time.Millisecond {
-			interval = 10 * time.Millisecond
-		}
+		interval = max(wait/5, 10*time.Millisecond)
 	}
 
 	for {

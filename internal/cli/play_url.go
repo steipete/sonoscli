@@ -230,50 +230,35 @@ func waitForStreamPlayback(ctx context.Context, getTransportInfo func(context.Co
 
 	var state string
 	stopped := false
-	for pollCtx.Err() == nil {
+	for {
 		select {
 		case <-pollCtx.Done():
 		case <-ticker.C:
 		}
-		if pollCtx.Err() != nil {
-			break
-		}
-
 		info, err := getTransportInfo(pollCtx)
-		if pollCtx.Err() != nil {
-			break
-		}
-		if err != nil {
+		if ctx.Err() != nil {
 			return state, ctx.Err()
 		}
-		state = info.State
-		nowStopped := state == "STOPPED" || state == "NO_MEDIA_PRESENT"
-		health := streamproxy.HealthWaiting
-		if (state == "PLAYING" || (stopped && nowStopped)) && daemon.health != nil {
-			health = daemon.health(pollCtx)
+		if pollCtx.Err() != nil {
+			return state, fmt.Errorf("the source delivered no audio in time (speaker state %q, daemon log: %s)", state, daemon.LogPath)
 		}
-		switch state {
-		case "PLAYING":
-			if health == streamproxy.HealthPlaying || health == streamproxy.HealthComplete {
+		if err != nil {
+			return state, nil //nolint:nilerr // The stream was accepted; an unreadable state proves nothing.
+		}
+
+		// A speaker that plays the silent lead-in also reports PLAYING.
+		state = info.State
+		wasStopped := stopped
+		stopped = state == "STOPPED" || state == "NO_MEDIA_PRESENT"
+		if state == "PLAYING" || stopped && wasStopped {
+			switch health := daemon.health(pollCtx); {
+			case health == streamproxy.HealthComplete, !stopped && health == streamproxy.HealthPlaying:
 				return state, ctx.Err()
-			}
-		case "STOPPED", "NO_MEDIA_PRESENT":
-			if stopped {
-				if health == streamproxy.HealthComplete {
-					return state, ctx.Err()
-				}
-				if err := ctx.Err(); err != nil {
-					return state, err
-				}
+			case stopped:
 				return state, fmt.Errorf("speaker stopped before audio started (daemon log: %s)", daemon.LogPath)
 			}
 		}
-		stopped = nowStopped
 	}
-	if ctx.Err() != nil || state == "PLAYING" || state == "TRANSITIONING" {
-		return state, ctx.Err()
-	}
-	return state, fmt.Errorf("speaker did not start playback (state %q, daemon log: %s)", state, daemon.LogPath)
 }
 
 func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {

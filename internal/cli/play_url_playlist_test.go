@@ -170,7 +170,7 @@ func TestPlayURLPlaylistStopsDaemonOnFailure(t *testing.T) {
 			chooseLocalIP = func(string) (string, error) { return "127.0.0.1", nil }
 			var stops int
 			launchStreamDaemon = func(context.Context, streamproxy.ServerConfig, string) (streamDaemonInfo, error) {
-				return streamDaemonInfo{LogPath: logPath, stop: func() { stops++ }}, nil
+				return streamDaemonInfo{LogPath: logPath, stop: func() { stops++ }, health: func(context.Context) string { return streamproxy.HealthWaiting }}, nil
 			}
 			ytDLP := writeFakeYTDLPPlaylist(t, "NA\tNA\tYoutube\taaa\t191\tAlpha\n")
 

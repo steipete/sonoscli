@@ -21,50 +21,37 @@ Each responding speaker returns a `LOCATION` header that points at:
 http://<speaker-ip>:1400/xml/device_description.xml
 ```
 
-We don't need *every* speaker to answer SSDP — we just need **one**. As soon as we have a foothold, we ask that speaker for the full zone topology.
+The search sends three requests, spaced about 300 ms apart with the default timeout. Topology queries start as replies arrive. The retries cover UDP packet loss and transient send errors.
 
-SSDP fails on networks that block multicast (some enterprise / mesh / VLAN setups, flaky Wi-Fi), which is why it's never the only path.
+## 2. ZoneGroupTopology
 
-## 2. ZoneGroupTopology (source of truth)
-
-Once we have any IP, we call:
+Each distinct SSDP responder is queried concurrently:
 
 ```
 SOAP: ZoneGroupTopology.GetZoneGroupState
 On:   http://<ip>:1400/ZoneGroupTopology/Control
 ```
 
-The response is an XML document with the canonical view of the system: every zone, its coordinator, group members, and bonded satellites. This matches what the Sonos app shows.
+The response lists groups, coordinators, room members, and bonded satellites. When a responder lists itself as a visible member and its topology has an exact or case-insensitive match for the requested room name, a named command can use that response immediately. Unique substrings are resolved after discovery has selected a topology.
 
-`sonoscli` parses this into Go structs once per command and caches it briefly so the next command doesn't re-discover.
+Otherwise, discovery collects responses for up to 1.5 seconds (half the discovery timeout when it is 2 seconds or less). Once the SSDP window ends, outstanding topology queries have up to another 250 ms when at least one reply is available. If none has arrived, outstanding queries can use the rest of the timeout. When responders list themselves as visible, only those responders vote. Discovery picks the member set with the most votes, then the larger member set. Agreement on coordinator assignments breaks remaining ties. An unbonded invisible subwoofer can still report rooms that have left the system.
 
-## 3. Subnet scan (last resort)
+`discover` and `group status` show visible rooms by default. Pass `--all` to include invisible and bonded devices.
 
-If SSDP returns nothing — e.g. multicast is filtered — `sonoscli` enumerates the local IPv4 subnet, opens a fast TCP probe to port `1400`, and treats anything that returns valid `device_description.xml` as a foothold. Then it goes back to step 2.
+## 3. Subnet scan
 
-This is slower (parallel scan, capped concurrency) but tends to find speakers when SSDP can't.
+When SSDP yields no usable topology, including when all sends fail, `sonoscli` probes eligible local IPv4 subnets for TCP port `1400`. The scan respects each interface mask, caps each subnet at a /24, and skips point-to-point interfaces and /31 or /32 networks. Link-local addresses are eligible only when there is no other candidate. The first speaker to return a valid `device_description.xml` stops the scan and is queried for topology.
 
-## Why not just trust SSDP?
+If topology is still unavailable, `sonos discover` falls back to SSDP responders' device descriptions. This can produce a partial room list.
 
-A naive "list every SSDP responder" approach has two problems:
+## Name completion
 
-- **Missing speakers**: SSDP packets get dropped; satellites and bonded secondaries don't always answer.
-- **Phantom speakers**: bonded surrounds and stereo-pair secondaries do answer, but they don't represent rooms — they represent components of a room.
-
-Topology gives the same answer the Sonos app gives. By default `sonoscli` shows only "visible" zones. Pass `--all` to `discover` or `group status` to see bonded/invisible devices for debugging.
-
-## Caching
-
-Discovered speaker names are cached locally so:
-
-- Subsequent commands skip discovery when the cache is fresh.
-- Shell completion for `--name` works without network calls.
-
-The cache lives next to the config file. If anything looks stale, just run `sonos discover` again — it overwrites the cache.
+Each command that needs topology fetches it anew. Shell completion for `--name` caches room names locally for 30 seconds and can use older cached names if discovery fails.
 
 ## Tips for flaky networks
 
-- Pin the IP: `sonos status --ip 10.0.0.42` skips discovery entirely.
+- Use `sonos status --ip 10.0.0.42` to query a known speaker directly and skip discovery.
 - Default discovery waits up to 15 seconds. Use a higher `--timeout` on especially slow Wi-Fi, or `sonos config set defaultTimeout 20s` to make it sticky.
-- Make sure your machine and your Sonos are on the same VLAN — Sonos does not route across L3 boundaries by default.
-- For UPnP eventing (`sonos watch`), your machine must be reachable from the speaker on the chosen callback port; firewall prompts are expected.
+- Make sure your machine and your Sonos are on the same VLAN. Sonos does not route across L3 boundaries by default.
+- If macOS reports that it has no route to a speaker, check System Settings > Privacy & Security > Local Network.
+- For UPnP eventing (`sonos watch`), your machine must be reachable from the speaker on the chosen callback port.

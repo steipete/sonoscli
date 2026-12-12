@@ -98,4 +98,4 @@ sonos status   --format json --name "Kitchen" > kitchen.json
 
 ## Tab completion of room names
 
-After your first `sonos discover`, `--name <Tab>` completes against the cached topology in your shell. See [Install](install.md) for setting up completion scripts.
+`--name <Tab>` uses a local room-name cache. Completion runs discovery when the cache needs refreshing. See [Install](install.md) for setting up completion scripts.

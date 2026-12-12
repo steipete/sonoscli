@@ -38,7 +38,8 @@ func (f fakeSMAPISearcher) Search(ctx context.Context, category, term string, in
 }
 
 func TestPlaySpotifyCmdSuccessJSON(t *testing.T) {
-	flags := &rootFlags{Name: "Office", Timeout: 2 * time.Second, Format: formatJSON}
+	stubCLITopology(t, testRoomTopology())
+	flags := &rootFlags{Name: "Den", Timeout: 2 * time.Second, Format: formatJSON}
 	cmd := newPlaySpotifyCmd(flags)
 
 	enq := &fakeSpotifyEnqueuer{}
@@ -48,13 +49,19 @@ func TestPlaySpotifyCmdSuccessJSON(t *testing.T) {
 		newSpotifyEnqueuer = origEnq
 		newSMAPISearcher = origSearch
 	})
-	newSpotifyEnqueuer = func(ctx context.Context, flags *rootFlags) (spotifyEnqueuer, error) {
-		return enq, nil
+	newSpotifyEnqueuer = func(c *sonos.Client) spotifyEnqueuer {
+		if c.IP != testCoordinatorIP {
+			t.Errorf("enqueue client IP = %s", c.IP)
+		}
+		return enq
 	}
-	newSMAPISearcher = func(ctx context.Context, flags *rootFlags, serviceName string) (smapiSearcher, sonos.MusicServiceDescriptor, *sonos.Client, error) {
+	newSMAPISearcher = func(ctx context.Context, speaker *sonos.Client, serviceName string) (smapiSearcher, sonos.MusicServiceDescriptor, error) {
+		if speaker.IP != testDenIP {
+			t.Errorf("search speaker IP = %s", speaker.IP)
+		}
 		return fakeSMAPISearcher{result: sonos.SMAPISearchResult{
 			MediaMetadata: []sonos.SMAPIItem{{ID: "spotify:track:abc", Title: "Track"}},
-		}}, sonos.MusicServiceDescriptor{ID: "2311", Name: serviceName, Auth: sonos.MusicServiceAuthDeviceLink}, &sonos.Client{IP: "192.0.2.9"}, nil
+		}}, sonos.MusicServiceDescriptor{ID: "2311", Name: serviceName, Auth: sonos.MusicServiceAuthDeviceLink}, nil
 	}
 
 	cmd.SetOut(newDiscardWriter())
@@ -87,7 +94,8 @@ func TestPlaySpotifyCmdResultErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			flags := &rootFlags{Name: "Office", Timeout: 2 * time.Second}
+			stubCLITopology(t, testRoomTopology())
+			flags := &rootFlags{Name: "Den", Timeout: 2 * time.Second}
 			cmd := newPlaySpotifyCmd(flags)
 
 			origEnq := newSpotifyEnqueuer
@@ -96,11 +104,11 @@ func TestPlaySpotifyCmdResultErrors(t *testing.T) {
 				newSpotifyEnqueuer = origEnq
 				newSMAPISearcher = origSearch
 			})
-			newSpotifyEnqueuer = func(ctx context.Context, flags *rootFlags) (spotifyEnqueuer, error) {
-				return &fakeSpotifyEnqueuer{}, nil
+			newSpotifyEnqueuer = func(*sonos.Client) spotifyEnqueuer {
+				return &fakeSpotifyEnqueuer{}
 			}
-			newSMAPISearcher = func(ctx context.Context, flags *rootFlags, serviceName string) (smapiSearcher, sonos.MusicServiceDescriptor, *sonos.Client, error) {
-				return fakeSMAPISearcher{result: tt.result}, sonos.MusicServiceDescriptor{ID: "2311", Name: "Spotify"}, &sonos.Client{IP: "192.0.2.9"}, nil
+			newSMAPISearcher = func(ctx context.Context, speaker *sonos.Client, serviceName string) (smapiSearcher, sonos.MusicServiceDescriptor, error) {
+				return fakeSMAPISearcher{result: tt.result}, sonos.MusicServiceDescriptor{ID: "2311", Name: "Spotify"}, nil
 			}
 
 			cmd.SetOut(newDiscardWriter())
@@ -117,13 +125,12 @@ func TestPlaySpotifyCmdResultErrors(t *testing.T) {
 }
 
 func TestPlaySpotifyCmdDependencyErrors(t *testing.T) {
-	flags := &rootFlags{Name: "Office", Timeout: 2 * time.Second}
+	stubCLITopology(t, testRoomTopology())
+	flags := &rootFlags{Name: "Den", Timeout: 2 * time.Second}
 	cmd := newPlaySpotifyCmd(flags)
 
-	origEnq := newSpotifyEnqueuer
-	t.Cleanup(func() { newSpotifyEnqueuer = origEnq })
-	newSpotifyEnqueuer = func(ctx context.Context, flags *rootFlags) (spotifyEnqueuer, error) {
-		return nil, errors.New("enqueue setup")
+	discoverTopology = func(context.Context, sonos.TopologyOptions) (sonos.Topology, error) {
+		return sonos.Topology{}, errors.New("topology unavailable")
 	}
 
 	cmd.SetOut(newDiscardWriter())
@@ -132,7 +139,7 @@ func TestPlaySpotifyCmdDependencyErrors(t *testing.T) {
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
 	err := cmd.ExecuteContext(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "enqueue setup") {
+	if err == nil || !strings.Contains(err.Error(), "topology unavailable") {
 		t.Fatalf("expected dependency error, got %v", err)
 	}
 }

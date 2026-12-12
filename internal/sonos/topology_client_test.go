@@ -46,8 +46,8 @@ func TestClientGetTopology_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTopology: %v", err)
 	}
-	if mem, ok := top.FindByName("Office"); !ok || mem.IP != "192.168.1.10" {
-		t.Fatalf("expected Office member, got ok=%v mem=%+v", ok, mem)
+	if mem, err := top.FindRoom("Office"); err != nil || mem.IP != "192.168.1.10" {
+		t.Fatalf("expected Office member, got err=%v mem=%+v", err, mem)
 	}
 }
 

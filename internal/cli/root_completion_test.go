@@ -44,7 +44,7 @@ func TestNameFlagCompletion_ReturnsSortedUniqueAndFiltersByPrefix(t *testing.T) 
 	if gotTimeout != 250*time.Millisecond {
 		t.Fatalf("discover timeout = %s, want %s", gotTimeout, 250*time.Millisecond)
 	}
-	want := []string{"Kitchen", `Living\ Room`, "Office", `Office\ Sonos`}
+	want := []string{"Kitchen", "Living Room", "Office", "Office Sonos"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("completions = %#v, want %#v", got, want)
 	}
@@ -56,7 +56,7 @@ func TestNameFlagCompletion_ReturnsSortedUniqueAndFiltersByPrefix(t *testing.T) 
 	}
 
 	got, _ = completeName(cmd, nil, "li")
-	want = []string{`Living\ Room`}
+	want = []string{"Living Room"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("completions(li) = %#v, want %#v", got, want)
 	}
@@ -109,7 +109,7 @@ func TestNameFlagCompletion_UsesDiskCache(t *testing.T) {
 	completeName := nameFlagCompletion(flags)
 
 	got, _ := completeName(cmd, nil, "")
-	want := []string{`Living\ Room`}
+	want := []string{"Living Room"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("completions = %#v, want %#v", got, want)
 	}
@@ -153,7 +153,7 @@ func TestNameFlagCompletion_UsesStaleDiskCacheOnDiscoverError(t *testing.T) {
 	if directive != cobra.ShellCompDirectiveNoFileComp {
 		t.Fatalf("directive = %v, want %v", directive, cobra.ShellCompDirectiveNoFileComp)
 	}
-	want := []string{`Living\ Room`}
+	want := []string{"Living Room"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("completions(stale cache) = %#v, want %#v", got, want)
 	}

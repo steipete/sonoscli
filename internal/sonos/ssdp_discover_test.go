@@ -3,140 +3,119 @@ package sonos
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-type fakeTimeoutErr struct{}
-
-func (fakeTimeoutErr) Error() string   { return "timeout" }
-func (fakeTimeoutErr) Timeout() bool   { return true }
-func (fakeTimeoutErr) Temporary() bool { return true }
-
 type fakeSSDPConn struct {
-	mu sync.Mutex
-
-	writes []struct {
-		dst  *net.UDPAddr
-		data string
-	}
-
-	reads [][]byte
+	sendError func(int) error
+	writes    []time.Time
+	reads     [][]byte
+	deadline  time.Time
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
 func (c *fakeSSDPConn) WriteToUDP(b []byte, addr *net.UDPAddr) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.writes = append(c.writes, struct {
-		dst  *net.UDPAddr
-		data string
-	}{dst: addr, data: string(b)})
+	if addr.String() != "239.255.255.250:1900" || !strings.Contains(string(b), "M-SEARCH * HTTP/1.1") {
+		return 0, fmt.Errorf("unexpected SSDP search %s %q", addr, b)
+	}
+	c.writes = append(c.writes, time.Now())
+	if c.sendError != nil {
+		if err := c.sendError(len(c.writes)); err != nil {
+			return 0, err
+		}
+	}
 	return len(b), nil
 }
 
 func (c *fakeSSDPConn) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.reads) == 0 {
-		return 0, nil, fakeTimeoutErr{}
+	if len(c.writes) >= 2 && len(c.reads) > 0 {
+		n := copy(b, c.reads[0])
+		c.reads = c.reads[1:]
+		return n, nil, nil
 	}
-	msg := c.reads[0]
-	c.reads = c.reads[1:]
-	n := copy(b, msg)
-	return n, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1900}, nil
+	var deadline <-chan time.Time
+	if !c.deadline.IsZero() {
+		timer := time.NewTimer(time.Until(c.deadline))
+		defer timer.Stop()
+		deadline = timer.C
+	}
+	select {
+	case <-c.closed:
+		return 0, nil, net.ErrClosed
+	case <-deadline:
+		return 0, nil, context.DeadlineExceeded
+	}
 }
 
-func (c *fakeSSDPConn) SetReadDeadline(t time.Time) error { return nil }
-func (c *fakeSSDPConn) Close() error                      { return nil }
+func (c *fakeSSDPConn) SetReadDeadline(t time.Time) error {
+	c.deadline = t
+	return nil
+}
 
-func TestSSDPDiscover_SendsAndCollects(t *testing.T) {
-	oldListen := ssdpListenUDP
-	oldNow := ssdpNow
-	t.Cleanup(func() {
-		ssdpListenUDP = oldListen
-		ssdpNow = oldNow
+func (c *fakeSSDPConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return nil
+}
+
+func fakeSSDPSocket(t *testing.T, conn *fakeSSDPConn) {
+	t.Helper()
+	old := ssdpListenUDP
+	t.Cleanup(func() { ssdpListenUDP = old })
+	ssdpListenUDP = func(string, *net.UDPAddr) (ssdpUDPConn, error) { return conn, nil }
+}
+
+func TestSSDPRetriesInitialSendFailureAndStreamsReplies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		conn := &fakeSSDPConn{
+			closed: make(chan struct{}),
+			sendError: func(attempt int) error {
+				if attempt == 1 {
+					return syscall.EHOSTUNREACH
+				}
+				return nil
+			},
+			reads: [][]byte{
+				[]byte("HTTP/1.1 200 OK\r\nLOCATION: http://192.0.2.10:1400/xml/device_description.xml\r\n\r\n"),
+			},
+		}
+		fakeSSDPSocket(t, conn)
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		var reportedAt time.Duration
+		if err := ssdpDiscover(ctx, func(r ssdpResult) {
+			reportedAt = time.Since(start)
+			if !strings.Contains(r.Location, "192.0.2.10") {
+				t.Errorf("unexpected response: %+v", r)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if reportedAt != 300*time.Millisecond || len(conn.writes) != 3 ||
+			conn.writes[2].Sub(conn.writes[1]) != 300*time.Millisecond || time.Since(start) != 1500*time.Millisecond {
+			t.Fatalf("reported after %s, sends %v, finished after %s", reportedAt, conn.writes, time.Since(start))
+		}
 	})
-
-	fc := &fakeSSDPConn{
-		reads: [][]byte{
-			[]byte("HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.10:1400/xml/device_description.xml\r\nUSN: uuid:A\r\nST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n"),
-			[]byte("HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.11:1400/xml/device_description.xml\r\nUSN: uuid:B\r\nST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n"),
-			[]byte("HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.10:1400/xml/device_description.xml\r\nUSN: uuid:A2\r\nST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n"),
-		},
-	}
-	ssdpListenUDP = func(network string, laddr *net.UDPAddr) (ssdpUDPConn, error) {
-		return fc, nil
-	}
-
-	base := time.Date(2025, 12, 13, 0, 0, 0, 0, time.UTC)
-	var calls int
-	ssdpNow = func() time.Time {
-		calls++
-		return base.Add(time.Duration(calls) * 10 * time.Millisecond)
-	}
-
-	res, err := ssdpDiscover(context.Background(), 100*time.Millisecond)
-	if err != nil {
-		t.Fatalf("ssdpDiscover: %v", err)
-	}
-
-	fc.mu.Lock()
-	writes := append([]struct {
-		dst  *net.UDPAddr
-		data string
-	}{}, fc.writes...)
-	fc.mu.Unlock()
-
-	if len(writes) != 3 {
-		t.Fatalf("expected 3 writes, got %d", len(writes))
-	}
-	for _, w := range writes {
-		if w.dst == nil || w.dst.IP.String() != "239.255.255.250" || w.dst.Port != 1900 {
-			t.Fatalf("unexpected dst: %#v", w.dst)
-		}
-		if !strings.Contains(w.data, "M-SEARCH * HTTP/1.1") || !strings.Contains(w.data, "ST: urn:schemas-upnp-org:device:ZonePlayer:1") {
-			t.Fatalf("unexpected payload: %q", w.data)
-		}
-	}
-
-	got := map[string]bool{}
-	for _, r := range res {
-		got[r.Location] = true
-	}
-	if len(got) != 2 || !got["http://192.168.1.10:1400/xml/device_description.xml"] || !got["http://192.168.1.11:1400/xml/device_description.xml"] {
-		t.Fatalf("unexpected results: %#v", res)
-	}
 }
 
-func TestSSDPDiscover_ContextCancelReturnsError(t *testing.T) {
-	oldListen := ssdpListenUDP
-	t.Cleanup(func() { ssdpListenUDP = oldListen })
-	ssdpListenUDP = func(network string, laddr *net.UDPAddr) (ssdpUDPConn, error) {
-		return &fakeSSDPConn{}, nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err := ssdpDiscover(ctx, 50*time.Millisecond)
-	if err == nil || !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled, got: %v", err)
-	}
-}
-
-func TestSSDPDiscover_ContextDeadlineExceededIsNotAnError(t *testing.T) {
-	oldListen := ssdpListenUDP
-	t.Cleanup(func() { ssdpListenUDP = oldListen })
-	ssdpListenUDP = func(network string, laddr *net.UDPAddr) (ssdpUDPConn, error) {
-		return &fakeSSDPConn{}, nil
-	}
-
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	_, err := ssdpDiscover(ctx, 50*time.Millisecond)
-	if err != nil {
-		t.Fatalf("expected nil error, got: %v", err)
-	}
+func TestSSDPCancellationClosesBlockedSocket(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fakeSSDPSocket(t, &fakeSSDPConn{closed: make(chan struct{})})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- ssdpDiscover(ctx, func(ssdpResult) {}) }()
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancellation, got %v", err)
+		}
+	})
 }

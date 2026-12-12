@@ -1,11 +1,11 @@
 ---
 title: sonos volume
-description: Get or set the per-room volume on the group coordinator.
+description: Get or set the per-room volume on the selected room.
 ---
 
 # `sonos volume`
 
-Controls `RenderingControl` volume on the group coordinator (0–100). For whole-group volume, see [`sonos group volume`](sonos-group.md#sonos-group-volume).
+Controls `RenderingControl` volume on the selected room (0–100). `set` accepts integers from 0 through 100. For whole-group volume, see [`sonos group volume`](sonos-group.md#sonos-group-volume).
 
 ## Synopsis
 
@@ -32,3 +32,5 @@ for v in 5 10 15 20; do sonos volume set --name "Kitchen" $v; sleep 1; done
 - `sonos group volume` — sets the *group fader*, which proportionally scales every member.
 
 If you have a single ungrouped room, the two commands are equivalent.
+
+JSON includes `speakerIP` for the room and `coordinatorIP` for its group coordinator. If topology is unavailable with `--ip`, both fields use the supplied address.

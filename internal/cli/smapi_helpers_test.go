@@ -2,84 +2,47 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-func TestAnySpeakerClient_BasicPaths(t *testing.T) {
-	oldNew := newSonosClient
-	oldDiscover := sonosDiscover
-	t.Cleanup(func() {
-		newSonosClient = oldNew
-		sonosDiscover = oldDiscover
+func TestSMAPISpeakerResolvesRoomAndCoordinator(t *testing.T) {
+	stubCLITopology(t, testRoomTopology())
+	calls := 0
+	discoverTopology = func(context.Context, sonos.TopologyOptions) (sonos.Topology, error) {
+		calls++
+		return testRoomTopology(), nil
+	}
+	stubSonosHTTP(t, func(r *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected request: %s", r.URL)
+		return nil, errors.New("unexpected request")
 	})
 
-	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{IP: ip, Port: 1400, HTTP: &http.Client{Timeout: timeout}}
+	c, coordinator, err := smapiSpeaker(t.Context(), &rootFlags{Name: "De", Timeout: time.Second}, true)
+	if err != nil || c.IP != testDenIP || coordinator != testCoordinatorIP || calls != 1 {
+		t.Fatalf("named speaker = %v, coordinator = %s, err = %v, calls = %d", c, coordinator, err, calls)
 	}
-	sonosDiscover = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
-		return nil, nil
+	old := discoverSpeaker
+	t.Cleanup(func() { discoverSpeaker = old })
+	var readNames []string
+	discoverSpeaker = func(_ context.Context, _ time.Duration, name string) (string, error) {
+		readNames = append(readNames, name)
+		return testDenIP, nil
 	}
-
-	flags := &rootFlags{IP: " 10.0.0.9 ", Timeout: time.Second}
-	c, err := anySpeakerClient(context.Background(), flags)
-	if err != nil {
-		t.Fatalf("anySpeakerClient(ip): %v", err)
+	c, _, err = smapiSpeaker(t.Context(), &rootFlags{Timeout: time.Second}, false)
+	if err != nil || c.IP != testDenIP || calls != 1 {
+		t.Fatalf("unnamed speaker = %v, err = %v, calls = %d", c, err, calls)
 	}
-	if c.IP != "10.0.0.9" {
-		t.Fatalf("unexpected ip: %q", c.IP)
+	c, _, err = smapiSpeaker(t.Context(), &rootFlags{Name: "Den", Timeout: time.Second}, false)
+	if err != nil || c.IP != testDenIP || calls != 1 || len(readNames) != 2 || readNames[0] != "" || readNames[1] != "Den" {
+		t.Fatalf("named service read = %v, err = %v, topology calls = %d, names = %v", c, err, calls, readNames)
 	}
-
-	flags2 := &rootFlags{Timeout: time.Second}
-	if _, err := anySpeakerClient(context.Background(), flags2); err == nil {
-		t.Fatalf("expected error for no speakers")
-	}
-}
-
-func TestAnySpeakerClient_ByNameUsesTopology(t *testing.T) {
-	oldNew := newSonosClient
-	oldDiscover := sonosDiscover
-	t.Cleanup(func() {
-		newSonosClient = oldNew
-		sonosDiscover = oldDiscover
-	})
-
-	zgs := `<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_COORD1400" ID="RINCON_COORD1400:1">` +
-		`<ZoneGroupMember ZoneName="Living Room" UUID="RINCON_COORD1400" Location="http://10.0.0.1:1400/xml/device_description.xml" Invisible="0" />` +
-		`<ZoneGroupMember ZoneName="Office" UUID="RINCON_OFFICE1400" Location="http://10.0.0.2:1400/xml/device_description.xml" Invisible="0" />` +
-		`</ZoneGroup></ZoneGroups></ZoneGroupState>`
-
-	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		if !strings.Contains(r.Header.Get("SOAPACTION"), "ZoneGroupTopology:1#GetZoneGroupState") {
-			return httpResponse(500, ""), nil
-		}
-		return httpResponse(200, `<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:GetZoneGroupStateResponse xmlns:u="urn:schemas-upnp-org:service:ZoneGroupTopology:1">
-      <ZoneGroupState><![CDATA[`+zgs+`]]></ZoneGroupState>
-    </u:GetZoneGroupStateResponse>
-  </s:Body>
-</s:Envelope>`), nil
-	})
-
-	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{IP: ip, Port: 1400, HTTP: &http.Client{Timeout: timeout, Transport: rt}}
-	}
-	sonosDiscover = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
-		return []sonos.Device{{IP: "10.0.0.1", Name: "Living Room"}}, nil
-	}
-
-	flags := &rootFlags{Name: "Office", Timeout: time.Second}
-	c, err := anySpeakerClient(context.Background(), flags)
-	if err != nil {
-		t.Fatalf("anySpeakerClient(name): %v", err)
-	}
-	if c.IP != "10.0.0.2" {
-		t.Fatalf("unexpected ip: %q", c.IP)
+	c, _, err = smapiSpeaker(t.Context(), &rootFlags{IP: " " + testKitchenIP + " ", Timeout: time.Second}, false)
+	if err != nil || c.IP != testKitchenIP || calls != 1 {
+		t.Fatalf("explicit speaker = %v, err = %v, calls = %d", c, err, calls)
 	}
 }

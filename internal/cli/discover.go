@@ -9,17 +9,15 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-var discoverFunc = sonos.Discover
-
 func newDiscoverCmd(flags *rootFlags) *cobra.Command {
 	var all bool
 	cmd := &cobra.Command{
 		Use:   "discover",
 		Short: "Discover Sonos speakers on the local network",
-		Long:  "Sends an SSDP M-SEARCH query and resolves each response to a speaker name via the device description endpoint.",
+		Long:  "Queries SSDP responders for the zone topology and selects the view speakers agree on. Falls back to a local subnet scan, then to SSDP device descriptions if topology is unavailable.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			devices, err := discoverFunc(ctx, sonos.DiscoverOptions{
+			devices, err := sonosDiscover(ctx, sonos.DiscoverOptions{
 				Timeout:          flags.Timeout,
 				IncludeInvisible: all,
 			})

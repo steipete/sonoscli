@@ -29,12 +29,12 @@ docs/spec.md               # this document
 ### Data flow
 
 - **Discovery**
-  - Primary: SSDP M-SEARCH → find *any* Sonos responder → query topology (`ZoneGroupTopology.GetZoneGroupState`) for full room list.
-  - Fallback: local subnet scan for TCP `1400` + `device_description.xml` → then topology query.
+  - Primary: send SSDP M-SEARCH and query each responder concurrently for topology (`ZoneGroupTopology.GetZoneGroupState`). Prefer reports from visible responders, then the member set with the most agreement.
+  - Fallback: scan eligible local subnets for TCP `1400` and `device_description.xml`, then query the first speaker found for topology. Discovery can list SSDP device descriptions if topology is unavailable.
   - Output is based on topology members, which match the Sonos app’s room list.
 
 - **Control**
-  - Commands resolve to a **group coordinator** when required (transport controls must go to the coordinator).
+  - Transport and status use the **group coordinator**. Per-room volume and mute use the selected room.
   - Commands call UPnP SOAP actions on port `1400` using a minimal SOAP client.
 
 ## Sonos Protocols Used
@@ -159,11 +159,11 @@ Spotify must be linked in the Sonos app. Some services also require a one-time D
 
 ### Grouping
 
-- `sonos group status` – show all groups, coordinators, and members
+- `sonos group status` – show groups, coordinators, and visible members (use `--all` to include invisible members and their groups)
   - `--format json|tsv` supported.
 - `sonos group join --name "<Room>" --to "<OtherRoomOrIP>"`
   - Sends `AVTransport.SetAVTransportURI` to the *joining* speaker with `x-rincon:<COORDINATOR_UUID>`.
-  - Room selection supports fuzzy substring matching; ambiguous matches return suggestions.
+  - Room selection uses the same exact, case-insensitive, and unique substring matches as other commands.
 - `sonos group unjoin --name "<Room>"`
   - Sends `AVTransport.BecomeCoordinatorOfStandaloneGroup` to the target speaker.
 - `sonos group party --to "<RoomOrIP>"`

@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/sonos"
@@ -47,11 +49,33 @@ func newStatusCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			dev, _ := c.GetDeviceDescription(ctx)
-			transport, _ := c.GetTransportInfo(ctx)
-			position, _ := c.GetPositionInfo(ctx)
-			vol, _ := c.GetVolume(ctx)
-			mute, _ := c.GetMute(ctx)
+			var dev sonos.Device
+			var transport sonos.TransportInfo
+			var position sonos.PositionInfo
+			var vol int
+			var mute bool
+			var readErrors [5]error
+
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				readErrors[0] = readStatusField(ctx, "device description", c.GetDeviceDescription, &dev)
+			})
+			wg.Go(func() {
+				readErrors[1] = readStatusField(ctx, "transport info", c.GetTransportInfo, &transport)
+			})
+			wg.Go(func() {
+				readErrors[2] = readStatusField(ctx, "position info", c.GetPositionInfo, &position)
+			})
+			wg.Go(func() {
+				readErrors[3] = readStatusField(ctx, "volume", c.GetVolume, &vol)
+			})
+			wg.Go(func() {
+				readErrors[4] = readStatusField(ctx, "mute", c.GetMute, &mute)
+			})
+			wg.Wait()
+			if err := errors.Join(readErrors[:]...); err != nil {
+				return err
+			}
 
 			var nowPlaying *sonos.DIDLItem
 			var albumArtURL string
@@ -131,4 +155,13 @@ func newStatusCmd(flags *rootFlags) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func readStatusField[T any](ctx context.Context, field string, read func(context.Context) (T, error), value *T) error {
+	result, err := read(ctx)
+	if err != nil {
+		return fmt.Errorf("get %s: %w", field, err)
+	}
+	*value = result
+	return nil
 }

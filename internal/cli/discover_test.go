@@ -14,9 +14,9 @@ func TestDiscoverDefaultExcludesInvisible(t *testing.T) {
 	cmd := newDiscoverCmd(flags)
 
 	var got sonos.DiscoverOptions
-	orig := discoverFunc
-	t.Cleanup(func() { discoverFunc = orig })
-	discoverFunc = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
+	orig := sonosDiscover
+	t.Cleanup(func() { sonosDiscover = orig })
+	sonosDiscover = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
 		got = opts
 		return []sonos.Device{
 			{Name: "Office", IP: "192.168.1.20", UDN: "RINCON_OFF1400"},
@@ -49,9 +49,9 @@ func TestDiscoverAllIncludesInvisible(t *testing.T) {
 	cmd.SetArgs([]string{"--all"})
 
 	var got sonos.DiscoverOptions
-	orig := discoverFunc
-	t.Cleanup(func() { discoverFunc = orig })
-	discoverFunc = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
+	orig := sonosDiscover
+	t.Cleanup(func() { sonosDiscover = orig })
+	sonosDiscover = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
 		got = opts
 		return []sonos.Device{
 			{Name: "Office", IP: "192.168.1.20", UDN: "RINCON_OFF1400"},
@@ -75,9 +75,9 @@ func TestDiscoverJSONOutput(t *testing.T) {
 	flags := &rootFlags{Timeout: 5 * time.Second, Format: formatJSON}
 	cmd := newDiscoverCmd(flags)
 
-	orig := discoverFunc
-	t.Cleanup(func() { discoverFunc = orig })
-	discoverFunc = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
+	orig := sonosDiscover
+	t.Cleanup(func() { sonosDiscover = orig })
+	sonosDiscover = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
 		return []sonos.Device{
 			{Name: "Kitchen", IP: "192.168.1.11", UDN: "RINCON_K1400"},
 			{Name: "Bar", IP: "192.168.1.10", UDN: "RINCON_BAR1400"},
@@ -107,9 +107,9 @@ func TestDiscoverNoDevicesPlainErrors(t *testing.T) {
 	flags := &rootFlags{Timeout: 5 * time.Second, Format: formatPlain}
 	cmd := newDiscoverCmd(flags)
 
-	orig := discoverFunc
-	t.Cleanup(func() { discoverFunc = orig })
-	discoverFunc = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
+	orig := sonosDiscover
+	t.Cleanup(func() { sonosDiscover = orig })
+	sonosDiscover = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
 		return nil, nil
 	}
 
@@ -131,9 +131,9 @@ func TestDiscoverNoDevicesJSONOutputsEmptyArray(t *testing.T) {
 	flags := &rootFlags{Timeout: 5 * time.Second, Format: formatJSON}
 	cmd := newDiscoverCmd(flags)
 
-	orig := discoverFunc
-	t.Cleanup(func() { discoverFunc = orig })
-	discoverFunc = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
+	orig := sonosDiscover
+	t.Cleanup(func() { sonosDiscover = orig })
+	sonosDiscover = func(ctx context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
 		return nil, nil
 	}
 

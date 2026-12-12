@@ -1,8 +1,10 @@
 package streamproxy
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -55,6 +57,30 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.Preflight(ctx); err != nil {
 		return err
 	}
+	if s.cfg.PlaybackDir != "" {
+		defer func() { _ = os.Remove(s.cfg.PlaybackDir) }()
+	}
+	mux := http.NewServeMux()
+	for i, track := range s.cfg.Tracks {
+		var infoPath string
+		if len(track.Source.InfoJSON) > 0 {
+			file, err := os.CreateTemp(s.cfg.PlaybackDir, "sonoscli-info-*.json")
+			if err != nil {
+				return fmt.Errorf("create yt-dlp info file: %w", err)
+			}
+			infoPath = file.Name()
+			defer func() { _ = os.Remove(infoPath) }()
+			_, writeErr := file.Write(track.Source.InfoJSON)
+			if err := errors.Join(writeErr, file.Close()); err != nil {
+				return fmt.Errorf("save yt-dlp info file: %w", err)
+			}
+		}
+		mux.HandleFunc(track.Path, func(w http.ResponseWriter, r *http.Request) {
+			s.handleTrackStream(w, r, track, infoPath)
+		})
+		log.Printf("stream proxy track %d path=%s source=%q title=%q provider=%q", i+1, track.Path, track.Source.URL, track.Source.DisplayTitle(), track.Source.DisplayProvider())
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
 		s.mu.Lock()
@@ -63,13 +89,6 @@ func (s *Server) Serve(ctx context.Context) error {
 		s.streams.Wait()
 	}()
 
-	mux := http.NewServeMux()
-	for i, track := range s.cfg.Tracks {
-		mux.HandleFunc(track.Path, func(w http.ResponseWriter, r *http.Request) {
-			s.handleTrackStream(w, r, track)
-		})
-		log.Printf("stream proxy track %d path=%s source=%q title=%q provider=%q", i+1, track.Path, track.Source.URL, track.Source.DisplayTitle(), track.Source.DisplayProvider())
-	}
 	mux.HandleFunc(HealthPath, s.handleHealth)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
@@ -165,7 +184,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track Track) {
+func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track Track, infoPath string) {
 	wantICY := requestWantsICY(r)
 	streamICY := wantICY && !track.Source.IsFiniteTrack()
 	if r.Method == http.MethodHead {
@@ -195,63 +214,21 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 		s.streams.Done()
 	}()
 
-	var ytCmd *exec.Cmd
-	var cmd *exec.Cmd
-	if track.Source.UseYTDLP {
-		log.Printf("client %q requested %s; piping yt-dlp source=%q", r.RemoteAddr, track.Path, track.Source.URL) //nolint:gosec // diagnostic log only; values are quoted.
-		ytCmd = (ytdlp.Runner{Path: s.cfg.YTDLPPath, Format: s.cfg.Format}).Download(r.Context(), track.Source.URL)
-		ytStdout, err := ytCmd.StdoutPipe()
-		if err != nil {
-			log.Printf("yt-dlp stdout pipe failed: %v", err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+	markerPath := s.cfg.PlaybackMarker()
+	setupProbe := false
+	if markerPath != "" {
+		if marker, err := os.Stat(markerPath); err == nil {
+			setupProbe = marker.Size() < PlaybackStartedSize
 		}
-		ytCmd.Stderr = os.Stderr
-		if err := ytCmd.Start(); err != nil {
-			log.Printf("yt-dlp start failed: %v", err)
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		cmd = s.ffmpegStdinCommand(r.Context())
-		cmd.Stdin = ytStdout
-	} else {
-		streamURL := strings.TrimSpace(track.Source.InputURL)
-		if streamURL == "" {
-			streamURL = strings.TrimSpace(track.Source.URL)
-		}
-		log.Printf("client %q requested %s; resolved input=%q", r.RemoteAddr, track.Path, streamURL) //nolint:gosec // diagnostic log only; values are quoted.
-		cmd = s.ffmpegCommand(r.Context(), streamURL)
 	}
-
-	stdout, err := cmd.StdoutPipe()
+	log.Printf("client %q requested %s source=%q", r.RemoteAddr, track.Path, track.Source.URL) //nolint:gosec // diagnostic log only; values are quoted.
+	media, err := s.startMedia(r.Context(), track.Source, infoPath)
 	if err != nil {
-		if ytCmd != nil {
-			_ = ytCmd.Process.Kill()
-			_ = ytCmd.Wait()
-		}
-		log.Printf("ffmpeg stdout pipe failed: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		if ytCmd != nil {
-			_ = ytCmd.Process.Kill()
-			_ = ytCmd.Wait()
-		}
-		log.Printf("ffmpeg start failed: %v", err)
+		log.Print(err)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		if ytCmd != nil {
-			_ = ytCmd.Process.Kill()
-			_ = ytCmd.Wait()
-		}
-	}()
-	defer context.AfterFunc(r.Context(), func() { _ = stdout.Close() })()
+	defer media.stop()
 
 	writer := io.Writer(w)
 	if hj, ok := w.(http.Hijacker); ok {
@@ -269,16 +246,46 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 		s.writeHeaders(w, track.Source, streamICY)
 	}
 
+	audio := io.Reader(media.stdout)
+	hasAudio := false
+	if infoPath != "" || markerPath != "" {
+		buffered := bufio.NewReader(media.stdout)
+		_, peekErr := buffered.Peek(1)
+		if infoPath != "" && errors.Is(peekErr, io.EOF) && r.Context().Err() == nil {
+			media.stop()
+			log.Printf("yt-dlp info download produced no audio; retrying %q", track.Source.URL)
+			media, err = s.startMedia(r.Context(), track.Source, "")
+			if err != nil {
+				log.Print(err)
+				return
+			}
+			defer media.stop()
+			buffered.Reset(media.stdout)
+			_, peekErr = buffered.Peek(1)
+		}
+		hasAudio = peekErr == nil
+		audio = buffered
+	}
+
 	var naturalEOF bool
 	var copyErr error
 	if streamICY {
-		naturalEOF, copyErr = writeICY(writer, stdout, track.Source.DisplayTitle(), track.Source.URL)
+		naturalEOF, copyErr = writeICY(writer, audio, track.Source.DisplayTitle(), track.Source.URL)
 	} else {
-		_, copyErr = io.Copy(writer, stdout)
+		_, copyErr = io.Copy(writer, audio)
 		naturalEOF = copyErr == nil
 	}
 	if copyErr != nil {
 		log.Printf("client %q stream copy failed: %v", r.RemoteAddr, copyErr) //nolint:gosec // diagnostic log only; values are quoted.
+	}
+	if naturalEOF && markerPath != "" {
+		naturalEOF = !setupProbe && hasAudio && media.wait() == nil && r.Context().Err() == nil
+		if naturalEOF {
+			// The foreground removes this marker once it stops observing startup.
+			if err := os.Truncate(markerPath, PlaybackCompleteSize); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("mark stream completion: %v", err)
+			}
+		}
 	}
 	log.Printf("client %q stream ended path=%s naturalEOF=%v", r.RemoteAddr, track.Path, naturalEOF) //nolint:gosec // diagnostic log only; values are quoted.
 	if naturalEOF {
@@ -294,6 +301,77 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 			s.once.Do(func() { close(s.done) })
 		}
 	}
+}
+
+type mediaStream struct {
+	stdout io.ReadCloser
+	ffmpeg *exec.Cmd
+	ytdlp  *exec.Cmd
+	cancel context.CancelFunc
+}
+
+func (s *Server) startMedia(parent context.Context, source Source, infoPath string) (*mediaStream, error) {
+	ctx, cancel := context.WithCancel(parent)
+	media := &mediaStream{cancel: cancel}
+	streamURL := strings.TrimSpace(source.InputURL)
+	if streamURL == "" {
+		streamURL = strings.TrimSpace(source.URL)
+	}
+	var input io.Reader
+	if source.UseYTDLP {
+		ytCmd := (ytdlp.Runner{Path: s.cfg.YTDLPPath, Format: s.cfg.Format}).Download(ctx, source.URL, infoPath)
+		stdout, err := ytCmd.StdoutPipe()
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("yt-dlp stdout pipe: %w", err)
+		}
+		ytCmd.Stderr = os.Stderr
+		if err := ytCmd.Start(); err != nil {
+			cancel()
+			return nil, fmt.Errorf("yt-dlp start: %w", err)
+		}
+		media.ytdlp = ytCmd
+		input = stdout
+		// Close the parent's copy after starting ffmpeg so an early exit unblocks yt-dlp.
+		defer func() { _ = stdout.Close() }()
+	}
+
+	cmd := s.ffmpegCommand(ctx, streamURL, input, s.cfg.PlaybackDir != "" || infoPath != "")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		media.stop()
+		return nil, fmt.Errorf("ffmpeg stdout pipe: %w", err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		media.stop()
+		return nil, fmt.Errorf("ffmpeg start: %w", err)
+	}
+	media.ffmpeg = cmd
+	media.stdout = stdout
+	context.AfterFunc(ctx, func() { _ = stdout.Close() })
+	return media, nil
+}
+
+func (m *mediaStream) stop() {
+	m.cancel()
+	_ = m.wait()
+}
+
+func (m *mediaStream) wait() error {
+	var err error
+	if m.ffmpeg != nil {
+		err = m.ffmpeg.Wait()
+		m.ffmpeg = nil
+		if err != nil {
+			m.cancel()
+		}
+	}
+	if m.ytdlp != nil {
+		err = errors.Join(err, m.ytdlp.Wait())
+		m.ytdlp = nil
+	}
+	return err
 }
 
 func requestWantsICY(r *http.Request) bool {

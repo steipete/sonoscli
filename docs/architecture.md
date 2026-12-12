@@ -62,11 +62,13 @@ Only the actions actually needed by the CLI are wired up. Adding a new action is
 The daemon keeps Sonos on a simple MP3 stream while your machine handles the messy side:
 
 - direct media URLs go through `ffmpeg`;
-- YouTube and other media pages use `yt-dlp` when needed;
+- for a single YouTube or other media page resolved by `yt-dlp`, the daemon writes the extraction JSON to one private temporary file and reuses it for each download. A download that produces no audio is retried once using the page URL. The daemon removes the file on exit;
 - HLS-only YouTube formats are downloaded by `yt-dlp` and piped into `ffmpeg`;
 - YouTube / YouTube Music playlists expose one local MP3 path per track, then queue those paths with Sonos metadata.
 
 The proxy exits after EOF or an idle timeout. On Unix, it runs in a separate session to survive terminal closure. The foreground command stops it if setting up playback or queueing tracks fails.
+
+For a single item, the foreground command polls AVTransport after `Play` for up to 20 seconds. Two consecutive stopped or no-media states are a startup failure unless the daemon exited after completing the stream. The daemon records full delivery for requests made after playback setup so a completed setup probe leaves the stream available for playback.
 
 ## Output
 

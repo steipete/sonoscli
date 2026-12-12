@@ -12,6 +12,7 @@ type Source struct {
 	Title    string `json:"title,omitempty"`
 	Provider string `json:"provider,omitempty"`
 	UseYTDLP bool   `json:"useYTDLP,omitempty"`
+	InfoJSON []byte `json:"infoJSON,omitempty"`
 	// DurationSeconds is the known finite duration of the source, in seconds.
 	// When > 0 the proxy treats the response as a finite track (no icy-*
 	// headers) so Sonos schedules the next-queue-entry advance instead of

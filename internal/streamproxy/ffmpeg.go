@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"time"
@@ -42,12 +43,17 @@ func preflightFFmpeg(ctx context.Context, path string) (string, error) {
 	return resolved, nil
 }
 
-func (s *Server) ffmpegCommand(ctx context.Context, streamURL string) *exec.Cmd {
-	//nolint:gosec // ffmpeg path is an explicit CLI option; streamURL is the requested media source.
-	return exec.CommandContext(ctx, strings.TrimSpace(s.cfg.FFmpegPath),
+func (s *Server) ffmpegCommand(ctx context.Context, streamURL string, input io.Reader, audioOnly bool) *exec.Cmd {
+	args := []string{
 		"-hide_banner",
 		"-loglevel", "error",
-		"-re",
+	}
+	if input == nil {
+		args = append(args, "-re")
+	} else {
+		streamURL = "pipe:0"
+	}
+	args = append(args,
 		"-i", streamURL,
 		"-vn",
 		"-ac", "2",
@@ -55,22 +61,12 @@ func (s *Server) ffmpegCommand(ctx context.Context, streamURL string) *exec.Cmd 
 		"-codec:a", "libmp3lame",
 		"-b:a", s.cfg.Bitrate,
 		"-f", "mp3",
-		"pipe:1",
 	)
-}
-
-func (s *Server) ffmpegStdinCommand(ctx context.Context) *exec.Cmd {
-	//nolint:gosec // ffmpeg path is an explicit CLI option; input is read from stdin.
-	return exec.CommandContext(ctx, strings.TrimSpace(s.cfg.FFmpegPath),
-		"-hide_banner",
-		"-loglevel", "error",
-		"-i", "pipe:0",
-		"-vn",
-		"-ac", "2",
-		"-ar", "44100",
-		"-codec:a", "libmp3lame",
-		"-b:a", s.cfg.Bitrate,
-		"-f", "mp3",
-		"pipe:1",
-	)
+	if audioOnly {
+		// A metadata header alone would look like audio to the retry check.
+		args = append(args, "-id3v2_version", "0", "-write_xing", "0")
+	}
+	cmd := exec.CommandContext(ctx, strings.TrimSpace(s.cfg.FFmpegPath), append(args, "pipe:1")...) //nolint:gosec // ffmpeg path is validated before serving.
+	cmd.Stdin = input
+	return cmd
 }

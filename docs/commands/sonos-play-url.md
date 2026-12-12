@@ -76,4 +76,12 @@ For single-stream playback, `sonoscli` sends the resolved title/provider as Sono
 
 ## Lifecycle
 
-The command launches the proxy in the background, starts playback, then returns. On Unix, playback can continue after the terminal closes. The command stops the proxy if playlist queueing or playback setup fails. The proxy exits when the source naturally ends or after it has been idle for a short grace period.
+The command launches the proxy in the background. On Unix, playback can continue after the terminal closes. The command stops the proxy if playlist queueing or playback setup fails. The proxy exits when the source naturally ends or after it has been idle for a short grace period.
+
+## Startup
+
+For a single media page, `play-url` resolves it once and the proxy gives the saved extraction to `yt-dlp` for each connection. If a download produces no audio, the proxy retries that connection once by asking `yt-dlp` to fetch the page URL again.
+
+After asking Sonos to play a single item, the command checks the speaker's transport state every 250 ms for up to 20 seconds. Two consecutive `STOPPED` or `NO_MEDIA_PRESENT` states stop the proxy and report `speaker stopped before audio started (daemon log: <path>)`. A short clip can still succeed if the daemon already exited after delivering it in full.
+
+The command returns success if Sonos reports `PLAYING`, the check times out, or the transport state cannot be read. JSON output includes `state` with the last observed transport state, or an empty string if the check could not read one.

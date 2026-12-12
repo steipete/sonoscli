@@ -28,6 +28,7 @@ type Stream struct {
 	FormatID   string `json:"format_id"`
 	Ext        string `json:"ext"`
 	ACodec     string `json:"acodec"`
+	InfoJSON   []byte `json:"-"`
 }
 
 func (r Runner) Resolve(ctx context.Context, rawURL string) (Stream, error) {
@@ -43,11 +44,16 @@ func (r Runner) Resolve(ctx context.Context, rawURL string) (Stream, error) {
 	if strings.TrimSpace(stream.URL) == "" {
 		return Stream{}, fmt.Errorf("yt-dlp did not return a playable stream url")
 	}
+	stream.InfoJSON = output
 	return stream, nil
 }
 
-func (r Runner) Download(ctx context.Context, rawURL string) *exec.Cmd {
-	return r.mediaCommand(ctx, rawURL, "--quiet", "-o", "-")
+func (r Runner) Download(ctx context.Context, rawURL, infoPath string) *exec.Cmd {
+	args := []string{"--quiet", "-o", "-"}
+	if infoPath != "" {
+		return r.mediaCommand(ctx, "", append(args, "--load-info-json", infoPath)...)
+	}
+	return r.mediaCommand(ctx, rawURL, args...)
 }
 
 func (r Runner) mediaCommand(ctx context.Context, rawURL string, args ...string) *exec.Cmd {
@@ -64,7 +70,9 @@ func (r Runner) command(ctx context.Context, rawURL string, args ...string) *exe
 		path = DefaultPath
 	}
 	args = append([]string{"--no-warnings"}, args...)
-	args = append(args, "--", rawURL)
+	if rawURL != "" {
+		args = append(args, "--", rawURL)
+	}
 	return exec.CommandContext(ctx, path, args...) //nolint:gosec // Executable is configured by the CLI and the URL follows the option terminator.
 }
 

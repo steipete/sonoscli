@@ -23,8 +23,13 @@ import (
 )
 
 type playURLTarget struct {
-	client sourceClient
+	client playURLClient
 	ip     string
+}
+
+type playURLClient interface {
+	sourceClient
+	GetTransportInfo(context.Context) (sonos.TransportInfo, error)
 }
 
 type streamDaemonInfo struct {
@@ -32,6 +37,9 @@ type streamDaemonInfo struct {
 	PublicURL string
 	LogPath   string
 	stop      func()
+	arm       func() error
+	finished  func() bool
+	release   func()
 }
 
 var newPlayURLTarget = func(ctx context.Context, flags *rootFlags) (playURLTarget, error) {
@@ -143,6 +151,9 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if daemon.release != nil {
+				defer daemon.release()
+			}
 			playing := false
 			defer func() {
 				if !playing {
@@ -155,7 +166,16 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 			if err := target.client.SetAVTransportURI(cmd.Context(), uri, meta); err != nil {
 				return err
 			}
+			if daemon.arm != nil {
+				if err := daemon.arm(); err != nil {
+					return fmt.Errorf("mark stream playback start: %w", err)
+				}
+			}
 			if err := target.client.Play(cmd.Context()); err != nil {
+				return err
+			}
+			state, err := waitForStreamPlayback(cmd.Context(), target.client.GetTransportInfo, daemon)
+			if err != nil {
 				return err
 			}
 			playing = true
@@ -169,6 +189,7 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 				"pid":       daemon.PID,
 				"logPath":   daemon.LogPath,
 				"useYTDLP":  src.UseYTDLP,
+				"state":     state,
 			})
 		},
 	}
@@ -187,12 +208,50 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
+func waitForStreamPlayback(ctx context.Context, getTransportInfo func(context.Context) (sonos.TransportInfo, error), daemon streamDaemonInfo) (string, error) {
+	pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+
+	var state string
+	stopped := false
+	for {
+		select {
+		case <-pollCtx.Done():
+			return state, ctx.Err()
+		case <-ticker.C:
+		}
+
+		info, err := getTransportInfo(pollCtx)
+		if pollCtx.Err() != nil || err != nil {
+			return state, ctx.Err()
+		}
+		state = info.State
+		switch state {
+		case "PLAYING":
+			return state, nil
+		case "STOPPED", "NO_MEDIA_PRESENT":
+			if stopped {
+				if daemon.finished != nil && daemon.finished() {
+					return state, nil
+				}
+				return state, fmt.Errorf("speaker stopped before audio started (daemon log: %s)", daemon.LogPath)
+			}
+			stopped = true
+		default:
+			stopped = false
+		}
+	}
+}
+
 func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
 	token, err := streamproxy.NewHealthToken()
 	if err != nil {
 		return streamDaemonInfo{}, err
 	}
 	cfg.HealthToken = token
+	single := len(cfg.Tracks) == 0
 
 	cfg, err = cfg.Normalize(ctx)
 	if err != nil {
@@ -205,6 +264,27 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return streamDaemonInfo{}, err
+	}
+
+	var release func()
+	ready := false
+	if single {
+		cfg.PlaybackDir, err = os.MkdirTemp(dir, "playback-*")
+		if err != nil {
+			return streamDaemonInfo{}, err
+		}
+		release = func() {
+			_ = os.Remove(cfg.PlaybackMarker())
+			_ = os.Remove(cfg.PlaybackDir)
+		}
+		defer func() {
+			if !ready {
+				release()
+			}
+		}()
+		if err := os.WriteFile(cfg.PlaybackMarker(), nil, 0o600); err != nil {
+			return streamDaemonInfo{}, err
+		}
 	}
 
 	configFile, err := os.CreateTemp(dir, "stream-*.json")
@@ -245,6 +325,9 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 		close(reaped)
 	}()
 	stop := func() {
+		if cfg.PlaybackDir != "" {
+			defer func() { _ = os.RemoveAll(cfg.PlaybackDir) }()
+		}
 		// SIGTERM lets the daemon end its ffmpeg and yt-dlp processes. Windows can only kill.
 		if proc.Process.Signal(syscall.SIGTERM) == nil {
 			select {
@@ -267,7 +350,23 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 		return streamDaemonInfo{}, err
 	}
 
-	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, stop: stop}, nil
+	finished := func() bool {
+		select {
+		case <-reaped:
+			if proc.ProcessState.Success() {
+				marker, err := os.Stat(cfg.PlaybackMarker())
+				return err == nil && marker.Size() == streamproxy.PlaybackCompleteSize
+			}
+		default:
+		}
+		return false
+	}
+	var arm func() error
+	if single {
+		arm = func() error { return os.Truncate(cfg.PlaybackMarker(), streamproxy.PlaybackStartedSize) }
+	}
+	ready = true
+	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, stop: stop, arm: arm, finished: finished, release: release}, nil
 }
 
 func streamProxyDir() (string, error) {

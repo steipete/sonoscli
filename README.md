@@ -62,11 +62,13 @@ sonos play-url --name "Kitchen" "https://www.youtube.com/watch?v=<video-id>"
 ```
 
 The computer running the proxy must remain on and reachable by the speaker while
-playing. This starts playback immediately; it does not queue the URL as "play next".
+playing. This starts playback in the target room and checks whether the speaker
+starts playing.
 
 Smart URL streaming:
 - Install `yt-dlp` and `ffmpeg` for `sonos play-url`.
 - `play-url` resolves common media pages, pipes `yt-dlp` sources into `ffmpeg`, transcodes to a local MP3 stream, sends the resolved title/provider to Sonos metadata, and exits the proxy when playback ends or goes idle.
+- For single items, the proxy reuses the initial `yt-dlp` extraction and `play-url` checks startup for up to 20 seconds. If the speaker stops before audio starts, the error includes the daemon log path. [Startup details](docs/commands/sonos-play-url.md#startup)
 - On Unix, the proxy runs in its own session so playback can continue after you close the terminal. If Sonos rejects playback setup or playlist queueing, `play-url` stops the proxy immediately.
 - Unambiguous YouTube / YouTube Music playlist URLs (`?list=…` without `?v=…`) are auto-detected and enqueued track-by-track. Use `--playlist`, `--no-playlist`, and `--playlist-limit` to control playlist handling.
 

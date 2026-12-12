@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -10,17 +12,30 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/jsonfile"
+	"github.com/steipete/sonoscli/internal/sonos"
 	"github.com/steipete/sonoscli/internal/streamproxy"
 )
+
+type fakePlayURLClient struct {
+	fakeSourceClient
+	poll func(context.Context) (sonos.TransportInfo, error)
+}
+
+func (c *fakePlayURLClient) GetTransportInfo(ctx context.Context) (sonos.TransportInfo, error) {
+	return c.poll(ctx)
+}
 
 func TestPlayURLCmdStartsDaemonAndPlaysProxy(t *testing.T) {
 	flags := &rootFlags{Name: "Office", Timeout: 2 * time.Second}
 	cmd := newPlayURLCmd(flags)
 
-	fake := &fakeSourceClient{}
+	fake := &fakePlayURLClient{poll: func(context.Context) (sonos.TransportInfo, error) {
+		return sonos.TransportInfo{State: "PLAYING"}, nil
+	}}
 	var gotCfg streamproxy.ServerConfig
 	var gotPublicURL string
 	var stopped bool
@@ -53,9 +68,11 @@ func TestPlayURLCmdStartsDaemonAndPlaysProxy(t *testing.T) {
 	cmd.SetArgs([]string{"--resolver", "direct", "--port", "8877", "https://example.com/episode.mp3"})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 
 	if gotPublicURL != "http://192.168.0.25:8877/Sonos%20CLI.mp3" {
 		t.Fatalf("unexpected public URL: %q", gotPublicURL)
@@ -87,6 +104,108 @@ func (c rejectingPlayURLClient) SetAVTransportURI(context.Context, string, strin
 }
 
 func (c rejectingPlayURLClient) Play(context.Context) error { return c.playErr }
+
+func (rejectingPlayURLClient) GetTransportInfo(context.Context) (sonos.TransportInfo, error) {
+	panic("poll after rejected playback")
+}
+
+func TestPlayURLConfirmsSingleStreamPlayback(t *testing.T) {
+	const logPath = "/tmp/streamd.log"
+	origTarget, origLaunch, origLocalIP := newPlayURLTarget, launchStreamDaemon, chooseLocalIP
+	t.Cleanup(func() {
+		newPlayURLTarget, launchStreamDaemon, chooseLocalIP = origTarget, origLaunch, origLocalIP
+	})
+	chooseLocalIP = func(string) (string, error) { return "127.0.0.1", nil }
+	for _, tc := range []struct {
+		name        string
+		states      []string
+		finished    bool
+		pollError   bool
+		cancel      bool
+		blockPoll   bool
+		wantState   string
+		wantStopped bool
+		wantElapsed time.Duration
+	}{
+		{name: "playing", states: []string{"PLAYING"}, wantState: "PLAYING", wantElapsed: 250 * time.Millisecond},
+		{name: "stopped twice", states: []string{"STOPPED", "NO_MEDIA_PRESENT"}, wantStopped: true, wantElapsed: 500 * time.Millisecond},
+		{name: "transient stop", states: []string{"STOPPED", "TRANSITIONING", "NO_MEDIA_PRESENT", "PLAYING"}, wantState: "PLAYING", wantElapsed: time.Second},
+		{name: "timeout", states: []string{"TRANSITIONING"}, wantState: "TRANSITIONING", wantElapsed: 20 * time.Second},
+		{name: "poll error", pollError: true, wantElapsed: 250 * time.Millisecond},
+		{name: "poll blocks until timeout", blockPoll: true, wantElapsed: 20 * time.Second},
+		{name: "clip already finished", states: []string{"STOPPED"}, finished: true, wantState: "STOPPED", wantElapsed: 500 * time.Millisecond},
+		{name: "cancelled", cancel: true, wantElapsed: 250 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				fake := &fakePlayURLClient{}
+				var polls int
+				fake.poll = func(ctx context.Context) (sonos.TransportInfo, error) {
+					if fake.playCalls != 1 {
+						t.Fatal("polled before Play")
+					}
+					switch {
+					case tc.cancel:
+						cancel()
+						return sonos.TransportInfo{}, ctx.Err()
+					case tc.pollError:
+						return sonos.TransportInfo{}, errors.New("transport read failed")
+					case tc.blockPoll:
+						<-ctx.Done()
+						return sonos.TransportInfo{}, ctx.Err()
+					default:
+						state := tc.states[min(polls, len(tc.states)-1)]
+						polls++
+						return sonos.TransportInfo{State: state}, nil
+					}
+				}
+				newPlayURLTarget = func(context.Context, *rootFlags) (playURLTarget, error) {
+					return playURLTarget{client: fake, ip: "127.0.0.1"}, nil
+				}
+				var stops int
+				launchStreamDaemon = func(context.Context, streamproxy.ServerConfig, string) (streamDaemonInfo, error) {
+					return streamDaemonInfo{
+						LogPath:  logPath,
+						stop:     func() { stops++ },
+						finished: func() bool { return tc.finished },
+					}, nil
+				}
+
+				cmd := newPlayURLCmd(&rootFlags{Name: "Office", Format: formatJSON})
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				cmd.SetErr(newDiscardWriter())
+				cmd.SetArgs([]string{"--port", "8877", "https://example.com/episode.mp3"})
+				start := time.Now()
+				err := cmd.ExecuteContext(ctx)
+				if elapsed := time.Since(start); elapsed != tc.wantElapsed {
+					t.Errorf("startup took %s, want %s", elapsed, tc.wantElapsed)
+				}
+				switch {
+				case tc.cancel:
+					if !errors.Is(err, context.Canceled) || stops != 1 {
+						t.Fatalf("cancelled play-url = %v, daemon stops = %d", err, stops)
+					}
+				case tc.wantStopped:
+					if err == nil || !strings.Contains(err.Error(), "speaker stopped before audio started") ||
+						!strings.Contains(err.Error(), logPath) || stops != 1 {
+						t.Fatalf("stopped play-url = %v, daemon stops = %d", err, stops)
+					}
+				default:
+					if err != nil || stops != 0 {
+						t.Fatalf("play-url = %v, daemon stops = %d", err, stops)
+					}
+					var result map[string]any
+					if err := json.Unmarshal(out.Bytes(), &result); err != nil || result["state"] != tc.wantState {
+						t.Fatalf("output = %s, want state %q, decode error = %v", out.Bytes(), tc.wantState, err)
+					}
+				}
+			})
+		})
+	}
+}
 
 func TestPlayURLStopsDaemonWhenSpeakerRejectsPlayback(t *testing.T) {
 	rejected := errors.New("speaker rejected playback")
@@ -181,6 +300,10 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 			var cfg streamproxy.ServerConfig
 			if err := jsonfile.Read(path, &cfg); err != nil {
 				t.Errorf("read daemon config: %v", err)
+			} else if cfg.PlaybackDir == "" {
+				t.Error("launch missing a private playback directory")
+			} else if err := os.WriteFile(filepath.Join(cfg.PlaybackDir, "fake-info.json"), []byte("{}"), 0o600); err != nil {
+				t.Errorf("write fake extraction file: %v", err)
 			}
 			seenSources[cfg.Source.URL] = true
 		case <-ctx.Done():

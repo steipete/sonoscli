@@ -102,6 +102,11 @@ NA	NA	Youtube	bbb	245.5	Bravo
 	if gotCfg.Tracks[0].Source.URL != "https://www.youtube.com/watch?v=aaa" {
 		t.Fatalf("daemon track 0 source = %q", gotCfg.Tracks[0].Source.URL)
 	}
+	for _, track := range gotCfg.Tracks {
+		if !track.Source.UseYTDLP || len(track.Source.InfoJSON) != 0 || !track.Source.IsFiniteTrack() {
+			t.Fatalf("playlist track should still use its URL and duration: %+v", track.Source)
+		}
+	}
 	if !strings.Contains(fake.addedMeta[0], "Alpha") {
 		t.Fatalf("track 0 meta missing title: %q", fake.addedMeta[0])
 	}

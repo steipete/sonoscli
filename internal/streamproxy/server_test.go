@@ -55,7 +55,7 @@ func TestHeadHonorsICYMetadataRequest(t *testing.T) {
 	req.Header.Set("Icy-MetaData", "1")
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 
 	if got := rec.Result().Header.Get("icy-metaint"); got != "8192" {
 		t.Fatalf("icy-metaint = %q, want 8192", got)
@@ -118,7 +118,7 @@ func TestHandleStreamCopiesFFmpegOutput(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -139,7 +139,7 @@ func TestHandleStreamFallsBackToSourceURLWhenInputURLEmpty(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -170,13 +170,250 @@ printf '%s' 'downloaded media'
 	req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
 	}
 	if got := rec.Body.String(); got != "downloaded media" {
 		t.Fatalf("expected yt-dlp output piped through ffmpeg in body, got %q", got)
+	}
+}
+
+func TestServeReusesResolvedInfoForProbeAndPlayback(t *testing.T) {
+	t.Parallel()
+
+	const infoJSON = "{ \"url\": \"https://cdn.example/audio\", \"extra\": true }\n"
+	ytDLP := filepath.Join(t.TempDir(), "yt-dlp")
+	script := `#!/bin/sh
+if [ "$5" = "-j" ]; then
+  printf '%s\n' resolve >> "$0.calls"
+  cat <<'JSON'
+` + infoJSON + `JSON
+  exit
+fi
+[ "$#" -eq 9 ] && [ "$8" = "--load-info-json" ] || exit 1
+printf '%s\n' "$9" >> "$0.calls"
+printf '%s' 'audio'
+if [ "$(wc -l < "$0.calls")" -eq 2 ]; then
+  exec /bin/cat /dev/zero
+fi
+`
+	if err := os.WriteFile(ytDLP, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src, err := (Resolver{YTDLPPath: ytDLP}).Resolve(t.Context(), "https://example.com/video", "yt-dlp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := "127.0.0.1:" + freeTestTCPPort(t)
+	cfg := ServerConfig{Addr: addr, Source: src, YTDLPPath: ytDLP, FFmpegPath: fakeFFmpegEchoStdin(t), PlaybackDir: t.TempDir()}
+	marker := cfg.PlaybackMarker()
+	if err := os.WriteFile(marker, make([]byte, PlaybackStartedSize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+DefaultPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probe *http.Response
+	for {
+		probe, err = http.DefaultClient.Do(req)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("connect to proxy: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	probeAudio := make([]byte, len("audio"))
+	_, probeErr := io.ReadFull(probe.Body, probeAudio)
+	_ = probe.Body.Close()
+	if probeErr != nil || string(probeAudio) != "audio" {
+		t.Fatalf("probe audio = %q, %v", probeAudio, probeErr)
+	}
+
+	calls, err := os.ReadFile(ytDLP + ".calls")
+	paths := strings.Split(strings.TrimSuffix(string(calls), "\n"), "\n")
+	if err != nil || len(paths) != 2 || paths[0] != "resolve" {
+		t.Fatalf("resolve and probe calls = %q, %v", calls, err)
+	}
+	infoPath := paths[1]
+	info, err := os.ReadFile(infoPath)
+	if err != nil || string(info) != infoJSON {
+		t.Fatalf("saved info = %q, %v", info, err)
+	}
+	stat, err := os.Stat(infoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat.Mode().Perm() != 0o600 {
+		t.Fatalf("info file mode = %o", stat.Mode().Perm())
+	}
+
+	playback, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = playback.Body.Close() }()
+	body, err := io.ReadAll(playback.Body)
+	if err != nil || string(body) != "audio" {
+		t.Fatalf("playback audio = %q, %v", body, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("proxy did not exit after playback")
+	}
+	stat, err = os.Stat(marker)
+	if err != nil || stat.Size() != PlaybackCompleteSize {
+		t.Fatalf("completion marker = %v, %v", stat, err)
+	}
+	calls, err = os.ReadFile(ytDLP + ".calls")
+	if err != nil || string(calls) != "resolve\n"+infoPath+"\n"+infoPath+"\n" {
+		t.Fatalf("expected exactly one resolve and two downloads from the same file, got %q, %v", calls, err)
+	}
+	if _, err := os.Stat(infoPath); !os.IsNotExist(err) {
+		t.Fatalf("info file should have been removed, stat error = %v", err)
+	}
+}
+
+func TestSetupProbeKeepsShortClipAvailableForPlayback(t *testing.T) {
+	t.Parallel()
+
+	cfg := ServerConfig{
+		Source:      Source{URL: "https://example.com/clip.mp3"},
+		FFmpegPath:  fakeFFmpeg(t, "short clip"),
+		PlaybackDir: t.TempDir(),
+	}
+	marker := cfg.PlaybackMarker()
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(cfg)
+
+	for _, size := range []int64{0, PlaybackStartedSize} {
+		if err := os.Truncate(marker, size); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, DefaultPath, nil)
+		rec := httptest.NewRecorder()
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+		if rec.Body.String() != "short clip\n" {
+			t.Fatalf("clip body = %q", rec.Body.String())
+		}
+		select {
+		case <-srv.done:
+			if size == 0 {
+				t.Fatal("setup probe stopped the proxy")
+			}
+		default:
+			if size == PlaybackStartedSize {
+				t.Fatal("complete playback did not stop the proxy")
+			}
+		}
+	}
+	stat, err := os.Stat(marker)
+	if err != nil || stat.Size() != PlaybackCompleteSize {
+		t.Fatalf("completion marker = %v, %v", stat, err)
+	}
+}
+
+func TestFFmpegEarlyExitReleasesDownloaderPipe(t *testing.T) {
+	t.Parallel()
+
+	ytDLP := filepath.Join(t.TempDir(), "yt-dlp")
+	if err := os.WriteFile(ytDLP, []byte("#!/bin/sh\nexec /bin/cat /dev/zero\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ServerConfig{
+		Source:      Source{URL: "https://example.com/video", UseYTDLP: true},
+		FFmpegPath:  fakeFFmpeg(t, "partial audio"),
+		YTDLPPath:   ytDLP,
+		PlaybackDir: t.TempDir(),
+	}
+	if err := os.WriteFile(cfg.PlaybackMarker(), make([]byte, PlaybackStartedSize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, DefaultPath, nil)
+	rec := httptest.NewRecorder()
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+	if ctx.Err() != nil || rec.Body.String() != "partial audio\n" {
+		t.Fatalf("stream failed to return promptly: body = %q, context = %v", rec.Body.String(), ctx.Err())
+	}
+	stat, err := os.Stat(cfg.PlaybackMarker())
+	if err != nil || stat.Size() != PlaybackStartedSize {
+		t.Fatalf("partial audio changed completion marker: %v, %v", stat, err)
+	}
+}
+
+func TestHandleStreamRetriesEmptyInfoDownload(t *testing.T) {
+	t.Parallel()
+
+	ytDLP := filepath.Join(t.TempDir(), "yt-dlp")
+	infoPath := filepath.Join(t.TempDir(), "info.json")
+	if err := os.WriteFile(infoPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+[ "$#" -eq 9 ] || exit 1
+case "$8" in
+  --load-info-json)
+    [ -f "$9" ] || exit 1
+    printf '%s\n' info >> "$0.calls"
+    exit 1
+    ;;
+  --)
+    [ "$9" = "https://example.com/video" ] || exit 1
+    printf '%s\n' url >> "$0.calls"
+    printf '%s' 'fresh audio'
+    ;;
+esac
+`
+	if err := os.WriteFile(ytDLP, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	script = `#!/bin/sh
+case " $* " in
+  *" -id3v2_version 0 -write_xing 0 "*) ;;
+  *) printf '%s' ID3 ;;
+esac
+exec /bin/cat
+`
+	if err := os.WriteFile(ffmpeg, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ServerConfig{
+		Source:      Source{URL: "https://example.com/video", UseYTDLP: true},
+		FFmpegPath:  ffmpeg,
+		YTDLPPath:   ytDLP,
+		PlaybackDir: t.TempDir(),
+	}
+	srv := NewServer(cfg)
+	req := httptest.NewRequest(http.MethodGet, DefaultPath, nil)
+	rec := httptest.NewRecorder()
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], infoPath)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "fresh audio" {
+		t.Fatalf("fallback response = %d %q", rec.Code, rec.Body.String())
+	}
+	calls, err := os.ReadFile(ytDLP + ".calls")
+	if err != nil || string(calls) != "info\nurl\n" {
+		t.Fatalf("download calls = %q, %v", calls, err)
 	}
 }
 
@@ -187,7 +424,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		srv := NewServer(ServerConfig{})
 		req := httptest.NewRequest(http.MethodPost, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
 		}
@@ -200,7 +437,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -213,7 +450,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -227,7 +464,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -247,7 +484,7 @@ func TestHandleStreamWritesICYMetadata(t *testing.T) {
 	req.Header.Set("Icy-MetaData", "1")
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -277,7 +514,7 @@ func TestHandleStreamFiniteTrackIgnoresICYMetadataRequest(t *testing.T) {
 	req.Header.Set("Icy-MetaData", "1")
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())

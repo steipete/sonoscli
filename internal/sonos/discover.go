@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"runtime"
 	"slices"
 	"sort"
@@ -269,56 +268,43 @@ func authoritative(top Topology) bool {
 	return false
 }
 
+// chooseTopology returns the view most speakers agree on, not the largest one: an
+// unbonded, invisible speaker can keep a stale topology with rooms that are long gone.
 func chooseTopology(replies []Topology) Topology {
-	// An invisible, unbonded speaker can report a stale topology with extra rooms.
-	var visibleReplies []Topology
+	visible := slices.DeleteFunc(slices.Clone(replies), func(t Topology) bool { return !authoritative(t) })
+	if len(visible) > 0 {
+		replies = visible
+	}
+	votes := make(map[string]int)
 	for _, top := range replies {
-		if authoritative(top) {
-			visibleReplies = append(visibleReplies, top)
-		}
+		votes[top.memberKey()]++
+		votes[top.groupingKey()]++
 	}
-	if len(visibleReplies) > 0 {
-		replies = visibleReplies
-	}
-	if len(replies) == 1 {
-		return replies[0]
-	}
-	type vote struct {
-		top  Topology
-		ip   netip.Addr
-		set  string
-		size int
-	}
-	counts := make(map[string]int)
-	votes := make([]vote, 0, len(replies))
-	for _, top := range replies {
-		var members []string
-		for _, g := range top.Groups {
-			for _, m := range g.Members {
-				members = append(members, cmp.Or(m.UUID, m.IP))
-			}
-		}
-		slices.Sort(members)
-		members = slices.Compact(members)
-		set := strings.Join(members, "\x00")
-		counts[set]++
-		ip, _ := netip.ParseAddr(top.ResponderIP)
-		votes = append(votes, vote{top, ip.Unmap(), set, len(members)})
-	}
+	return slices.MaxFunc(replies, func(a, b Topology) int {
+		return cmp.Or(
+			cmp.Compare(votes[a.memberKey()], votes[b.memberKey()]),
+			cmp.Compare(strings.Count(a.memberKey(), "\n"), strings.Count(b.memberKey(), "\n")),
+			cmp.Compare(votes[a.groupingKey()], votes[b.groupingKey()]),
+			cmp.Compare(b.ResponderIP, a.ResponderIP),
+		)
+	})
+}
 
-	return slices.MaxFunc(votes, func(a, b vote) int {
-		if order := cmp.Or(cmp.Compare(counts[a.set], counts[b.set]), cmp.Compare(a.size, b.size)); order != 0 {
-			return order
+func (t Topology) memberKey() string {
+	return t.key(func(_ Group, m Member) string { return m.IP })
+}
+
+func (t Topology) groupingKey() string {
+	return t.key(func(g Group, m Member) string { return m.IP + " in " + g.Coordinator.IP })
+}
+
+func (t Topology) key(describe func(Group, Member) string) string {
+	var parts []string
+	for _, g := range t.Groups {
+		for _, m := range g.Members {
+			parts = append(parts, describe(g, m))
 		}
-		if a.ip.IsValid() && b.ip.IsValid() {
-			return b.ip.Compare(a.ip)
-		}
-		if a.ip.IsValid() {
-			return 1
-		}
-		if b.ip.IsValid() {
-			return -1
-		}
-		return cmp.Compare(b.top.ResponderIP, a.top.ResponderIP)
-	}).top
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, "\n")
 }

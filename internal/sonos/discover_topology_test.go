@@ -221,7 +221,7 @@ func TestDiscoverTopologyCallerCancellationStopsSearchAndQueries(t *testing.T) {
 	})
 }
 
-func TestDiscoverTopologyBreaksMemberSetTieByResponderIP(t *testing.T) {
+func TestDiscoverTopologyPrefersMajorityGrouping(t *testing.T) {
 	den := Member{IP: "192.0.2.9", Name: "Den", IsVisible: true}
 	kitchen := Member{IP: "192.0.2.11", Name: "Kitchen", IsVisible: true}
 	office := Member{IP: "192.0.2.12", Name: "Office", IsVisible: true}
@@ -241,7 +241,7 @@ func TestDiscoverTopologyBreaksMemberSetTieByResponderIP(t *testing.T) {
 		})
 	top, err := DiscoverTopology(t.Context(), TopologyOptions{})
 	group, found := top.GroupForIP(den.IP)
-	if err != nil || !found || group.Coordinator.IP != kitchen.IP || top.ResponderIP != den.IP {
-		t.Fatalf("Den group = %+v, found=%t, error=%v", group, found, err)
+	if err != nil || !found || group.Coordinator.IP != den.IP || top.ResponderIP != kitchen.IP {
+		t.Fatalf("Den group = %+v, found=%t, error=%v, want the grouping two of three speakers report", group, found, err)
 	}
 }

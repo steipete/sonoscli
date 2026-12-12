@@ -312,7 +312,7 @@ func TestSceneApplyUngroupsJoinsAndRestoresAudio(t *testing.T) {
 	want := []string{
 		"192.168.1.10 leave", "192.168.1.11 leave", "192.168.1.11 join RINCON_A1400",
 		"192.168.1.10 set volume", "192.168.1.10 set mute",
-		"192.168.1.11 set volume", "192.168.1.11 set mute",
+		"192.168.1.11 set mute", "192.168.1.11 set volume", // ends up muted, so mute first
 	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("calls = %v, want %v", calls, want)

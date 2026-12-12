@@ -41,7 +41,7 @@ sonos scene apply evening --only "Kitchen"
 | --- | --- |
 | `--only string` | Apply grouping, volume, and mute to a single saved room. |
 
-Apply issues grouping commands only where the live grouping differs, then restores volume before mute. Absent and invisible speakers are skipped. If a speaker command fails, apply reports the error and keeps completed changes.
+Apply issues grouping commands only where the live grouping differs, then restores volume and mute. Absent and invisible speakers are skipped. If a speaker command fails, apply reports the error and keeps completed changes.
 
 With `--only`, a room saved as standalone leaves any group with another visible room. A saved coordinator leaves only if it currently follows another room. A saved member joins the live group containing its saved coordinator, leaving first if it leads a different group with other visible rooms. Grouping stays the same if the member is already in that group or its saved coordinator is absent or invisible. The flag sends commands only to the named room and returns an error if that room is absent from the scene.
 

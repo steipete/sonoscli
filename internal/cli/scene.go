@@ -275,12 +275,8 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 				}
 			}
 			for _, change := range plan.levels {
-				c := newSceneSpeakerClient(change.ip, flags.Timeout)
-				if err := c.SetVolume(cmd.Context(), change.device.Volume); err != nil {
-					return fmt.Errorf("set volume for %s: %w", change.device.Name, err)
-				}
-				if err := c.SetMute(cmd.Context(), change.device.Mute); err != nil {
-					return fmt.Errorf("set mute for %s: %w", change.device.Name, err)
+				if err := restoreSceneLevels(cmd.Context(), newSceneSpeakerClient(change.ip, flags.Timeout), change.device); err != nil {
+					return err
 				}
 			}
 
@@ -290,6 +286,29 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 
 	cmd.Flags().StringVar(&only, "only", "", "Apply grouping, volume, and mute to a single saved room")
 	return cmd
+}
+
+// restoreSceneLevels never lets a room play louder than both its current and its
+// saved state: mute before raising the volume, lower the volume before unmuting.
+func restoreSceneLevels(ctx context.Context, c sceneSpeakerClient, device scenes.SceneDevice) error {
+	setMute := func() error {
+		if err := c.SetMute(ctx, device.Mute); err != nil {
+			return fmt.Errorf("set mute for %s: %w", device.Name, err)
+		}
+		return nil
+	}
+	if device.Mute {
+		if err := setMute(); err != nil {
+			return err
+		}
+	}
+	if err := c.SetVolume(ctx, device.Volume); err != nil {
+		return fmt.Errorf("set volume for %s: %w", device.Name, err)
+	}
+	if !device.Mute {
+		return setMute()
+	}
+	return nil
 }
 
 func newSceneDeleteCmd(flags *rootFlags) *cobra.Command {

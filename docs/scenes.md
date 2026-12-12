@@ -37,7 +37,7 @@ sonos scene apply evening --only "Kitchen"
 - A saved coordinator of a multi-room group keeps the group it currently leads. If it currently follows another room, it leaves to become a coordinator.
 - A saved member joins the group its saved coordinator currently belongs to. If the rooms are already together or the saved coordinator is absent or invisible, grouping stays as it is. If the selected room leads a different group with other visible rooms, it leaves before joining.
 
-Apply restores the selected room's saved volume before mute, even when its grouping requires no change.
+Apply restores the selected room's saved volume and mute, even when its grouping requires no change.
 
 ## What's captured (and what isn't)
 
@@ -66,7 +66,7 @@ sonos open --name "Living Room" spotify:playlist:37i9dQZF1DXcBWIGoYBM5M
 2. Compare visible rooms against the saved grouping. Groups that already match need no grouping commands.
 3. Execute the required leaves. A saved coordinator leaves if it currently follows another room. A room that leads other visible rooms and needs to join elsewhere leaves first, so the remaining rooms keep their group.
 4. Join rooms to their saved coordinators as needed.
-5. Restore saved per-room volume before mute.
+5. Restore saved per-room volume and mute. A room that ends up muted is muted first; any other room gets its volume first, so nothing plays louder than intended in between.
 
 Full apply gives a room its own group when its saved coordinator is absent or invisible. Extra visible rooms leave a group when its coordinator remains in charge of a saved group. Absent or invisible rooms receive no commands.
 

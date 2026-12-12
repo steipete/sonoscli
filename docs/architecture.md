@@ -88,6 +88,6 @@ Local defaults live at `~/.config/sonoscli/config.json` (or the platform equival
 Scenes are stored as JSON next to the config:
 
 - Capture: walk the topology, snapshot each visible zone's coordinator, members, volume, and mute.
-- Apply: compute a grouping diff from the live topology, execute leaves before joins, and restore per-room volume before mute. Full apply and `--only` use the same planner in `internal/cli`.
+- Apply: compute a grouping diff from the live topology, execute leaves before joins, and restore per-room volume and mute. Full apply and `--only` use the same planner in `internal/cli`.
 
 Reapplying a scene with matching groups issues no grouping commands.

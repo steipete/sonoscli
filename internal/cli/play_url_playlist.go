@@ -17,6 +17,7 @@ type playlistClient interface {
 	RemoveAllTracksFromQueue(ctx context.Context) error
 	AddURIToQueue(ctx context.Context, enqueuedURI, enqueuedMeta string, desiredFirstTrackNumber int, enqueueAsNext bool) (firstTrackNumber int, err error)
 	PlayFromQueueTrack(ctx context.Context, oneBasedTrackNumber int) error
+	GetTransportInfo(context.Context) (sonos.TransportInfo, error)
 }
 
 type playlistTarget struct {
@@ -160,6 +161,10 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 	if err := target.client.PlayFromQueueTrack(queueCtx, firstTrackNum); err != nil {
 		return err
 	}
+	state, err := waitForStreamPlayback(cmd.Context(), target.client.GetTransportInfo, daemon)
+	if err != nil {
+		return err
+	}
 	playing = true
 
 	out := make([]map[string]any, len(tracks))
@@ -174,5 +179,6 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 		"publicUrl":  daemon.PublicURL,
 		"pid":        daemon.PID,
 		"logPath":    daemon.LogPath,
+		"state":      state,
 	})
 }

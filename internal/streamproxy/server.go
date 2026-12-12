@@ -54,35 +54,37 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.Preflight(ctx); err != nil {
 		return err
 	}
-	mux := http.NewServeMux()
-	for i, track := range s.cfg.Tracks {
-		var infoPath string
-		if len(track.Source.InfoJSON) > 0 {
-			file, err := os.CreateTemp("", "sonoscli-info-*.json")
-			if err != nil {
-				return fmt.Errorf("create yt-dlp info file: %w", err)
-			}
-			infoPath = file.Name()
-			defer func() { _ = os.Remove(infoPath) }()
-			_, writeErr := file.Write(track.Source.InfoJSON)
-			if err := errors.Join(writeErr, file.Close()); err != nil {
-				return fmt.Errorf("save yt-dlp info file: %w", err)
-			}
-		}
-		mux.HandleFunc(track.Path, func(w http.ResponseWriter, r *http.Request) {
-			s.handleTrackStream(w, r, track, infoPath)
-		})
-		log.Printf("stream proxy track %d path=%s source=%q title=%q provider=%q", i+1, track.Path, track.Source.URL, track.Source.DisplayTitle(), track.Source.DisplayProvider())
-	}
-
 	ctx, cancel := context.WithCancel(ctx)
+	tracks := s.cfg.Tracks
+	preparation := make([]trackPreparation, len(tracks))
 	defer func() {
 		s.mu.Lock()
 		cancel()
 		s.mu.Unlock()
 		s.streams.Wait()
+		for i := range preparation {
+			preparation[i].remove()
+		}
 	}()
 
+	runner := ytdlp.Runner{Path: s.cfg.YTDLPPath, Format: s.cfg.Format}
+	prepare := func(i int) *extraction {
+		return preparation[i].prepare(ctx, runner, tracks[i].Source)
+	}
+	mux := http.NewServeMux()
+	for i, track := range tracks {
+		wait := func(clientCtx context.Context) string {
+			attempt := prepare(i)
+			if i+1 < len(tracks) {
+				prepare(i + 1)
+			}
+			return preparation[i].wait(clientCtx, attempt)
+		}
+		mux.HandleFunc(track.Path, func(w http.ResponseWriter, r *http.Request) {
+			s.handleTrackStream(w, r, track, wait)
+		})
+		log.Printf("stream proxy track %d path=%s source=%q title=%q provider=%q", i+1, track.Path, track.Source.URL, track.Source.DisplayTitle(), track.Source.DisplayProvider())
+	}
 	mux.HandleFunc(HealthPath, s.handleHealth)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
@@ -102,6 +104,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	defer func() { _ = ln.Close() }()
 	log.Printf("stream proxy listening on %s tracks=%d", ln.Addr(), len(s.cfg.Tracks))
 
+	for i := range min(2, len(tracks)) {
+		prepare(i)
+	}
 	go s.shutdownWhenIdle(ctx, srv)
 
 	err = srv.Serve(ln)
@@ -182,7 +187,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, state)
 }
 
-func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track Track, infoPath string) {
+func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track Track, wait func(context.Context) string) {
 	wantICY := requestWantsICY(r)
 	streamICY := wantICY && !track.Source.IsFiniteTrack()
 	if r.Method == http.MethodHead {
@@ -213,6 +218,13 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 	}()
 
 	log.Printf("client %q requested %s source=%q", r.RemoteAddr, track.Path, track.Source.URL) //nolint:gosec // diagnostic log only; values are quoted.
+	var infoPath string
+	if wait != nil {
+		infoPath = wait(r.Context())
+		if r.Context().Err() != nil {
+			return
+		}
+	}
 	media, err := s.startMedia(r.Context(), track.Source, infoPath)
 	if err != nil {
 		log.Print(err)

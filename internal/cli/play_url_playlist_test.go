@@ -1,13 +1,17 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/steipete/sonoscli/internal/sonos"
 	"github.com/steipete/sonoscli/internal/streamproxy"
 )
 
@@ -20,6 +24,8 @@ type fakePlaylistClient struct {
 	clearErr    error
 	addErr      error
 	playErr     error
+	state       string
+	polls       int
 }
 
 func (f *fakePlaylistClient) RemoveAllTracksFromQueue(ctx context.Context) error {
@@ -44,11 +50,21 @@ func (f *fakePlaylistClient) PlayFromQueueTrack(ctx context.Context, oneBasedTra
 	return f.playErr
 }
 
+func (f *fakePlaylistClient) GetTransportInfo(context.Context) (sonos.TransportInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.playedTrack == 0 {
+		panic("polled before starting the queue")
+	}
+	f.polls++
+	return sonos.TransportInfo{State: f.state}, nil
+}
+
 func TestPlayURLPlaylistCmdEnqueuesAllTracksAndPlaysFromFirst(t *testing.T) {
-	flags := &rootFlags{Name: "Office", Timeout: 2 * time.Second}
+	flags := &rootFlags{Name: "Office", Timeout: 2 * time.Second, Format: formatJSON}
 	cmd := newPlayURLCmd(flags)
 
-	fake := &fakePlaylistClient{}
+	fake := &fakePlaylistClient{state: "PLAYING"}
 	var gotCfg streamproxy.ServerConfig
 	var stopped bool
 
@@ -75,14 +91,17 @@ NA	NA	Youtube	bbb	245.5	Bravo
 		return streamDaemonInfo{PID: 1234, PublicURL: publicURL, LogPath: "/tmp/streamd.log", stop: func() { stopped = true }}, nil
 	}
 
-	cmd.SetOut(newDiscardWriter())
+	var output bytes.Buffer
+	cmd.SetOut(&output)
 	cmd.SetErr(newDiscardWriter())
 	cmd.SetArgs([]string{"--yt-dlp", ytDLP, "--port", "8877", "https://music.youtube.com/playlist?list=foo"})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 
 	if !fake.cleared {
 		t.Fatalf("expected RemoveAllTracksFromQueue to be called")
@@ -104,7 +123,7 @@ NA	NA	Youtube	bbb	245.5	Bravo
 	}
 	for _, track := range gotCfg.Tracks {
 		if !track.Source.UseYTDLP || len(track.Source.InfoJSON) != 0 || !track.Source.IsFiniteTrack() {
-			t.Fatalf("playlist track should still use its URL and duration: %+v", track.Source)
+			t.Fatalf("playlist track should leave extraction to the proxy and keep its duration: %+v", track.Source)
 		}
 	}
 	if !strings.Contains(fake.addedMeta[0], "Alpha") {
@@ -113,17 +132,26 @@ NA	NA	Youtube	bbb	245.5	Bravo
 	if stopped {
 		t.Fatal("daemon stopped after successful playlist playback")
 	}
+	var result struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil || result.State != "PLAYING" || fake.polls != 1 {
+		t.Fatalf("confirmed playlist output = %q, polls = %d, decode error = %v", output.Bytes(), fake.polls, err)
+	}
 }
 
-func TestPlayURLPlaylistStopsDaemonOnQueueFailure(t *testing.T) {
+func TestPlayURLPlaylistStopsDaemonOnFailure(t *testing.T) {
 	rejected := errors.New("speaker rejected queue operation")
+	const logPath = "/tmp/streamd.log"
 	for _, tc := range []struct {
 		name   string
 		client *fakePlaylistClient
+		want   string
 	}{
-		{"clear", &fakePlaylistClient{clearErr: rejected}},
-		{"add", &fakePlaylistClient{addErr: rejected}},
-		{"play", &fakePlaylistClient{playErr: rejected}},
+		{"clear", &fakePlaylistClient{clearErr: rejected}, rejected.Error()},
+		{"add", &fakePlaylistClient{addErr: rejected}, rejected.Error()},
+		{"play", &fakePlaylistClient{playErr: rejected}, rejected.Error()},
+		{"startup", &fakePlaylistClient{state: "STOPPED"}, "speaker stopped before audio started (daemon log: " + logPath + ")"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			origTarget, origLaunch, origLocalIP := newPlaylistTarget, launchStreamDaemon, chooseLocalIP
@@ -136,16 +164,18 @@ func TestPlayURLPlaylistStopsDaemonOnQueueFailure(t *testing.T) {
 			chooseLocalIP = func(string) (string, error) { return "127.0.0.1", nil }
 			var stops int
 			launchStreamDaemon = func(context.Context, streamproxy.ServerConfig, string) (streamDaemonInfo, error) {
-				return streamDaemonInfo{stop: func() { stops++ }}, nil
+				return streamDaemonInfo{LogPath: logPath, stop: func() { stops++ }}, nil
 			}
 			ytDLP := writeFakeYTDLPPlaylist(t, "NA\tNA\tYoutube\taaa\t191\tAlpha\n")
 
 			cmd := newPlayURLCmd(&rootFlags{Name: "Office"})
 			cmd.SetErr(newDiscardWriter())
 			cmd.SetArgs([]string{"--yt-dlp", ytDLP, "--port", "8877", "https://music.youtube.com/playlist?list=foo"})
-			if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, rejected) || stops != 1 {
-				t.Fatalf("play-url error = %v, daemon stops = %d", err, stops)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) || stops != 1 {
+					t.Fatalf("play-url error = %v, daemon stops = %d", err, stops)
+				}
+			})
 		})
 	}
 }

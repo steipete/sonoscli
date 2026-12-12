@@ -56,7 +56,7 @@ func TestHeadHonorsICYMetadataRequest(t *testing.T) {
 	req.Header.Set("Icy-MetaData", "1")
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 
 	if got := rec.Result().Header.Get("icy-metaint"); got != "8192" {
 		t.Fatalf("icy-metaint = %q, want 8192", got)
@@ -140,7 +140,7 @@ func TestHandleStreamCopiesFFmpegOutput(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -161,7 +161,7 @@ func TestHandleStreamFallsBackToSourceURLWhenInputURLEmpty(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -192,7 +192,7 @@ printf '%s' 'downloaded media'
 	req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -329,7 +329,7 @@ func TestCompletionRequiresAudioAndSuccessfulFFmpeg(t *testing.T) {
 			srv := NewServer(ServerConfig{FFmpegPath: ffmpeg})
 			req := httptest.NewRequest(http.MethodGet, DefaultPath, nil)
 			req.Header.Set("Icy-MetaData", "1")
-			srv.handleTrackStream(httptest.NewRecorder(), req, srv.cfg.Tracks[0], "")
+			srv.handleTrackStream(httptest.NewRecorder(), req, srv.cfg.Tracks[0], nil)
 			rec := httptest.NewRecorder()
 			srv.handleHealth(rec, httptest.NewRequest(http.MethodGet, HealthPath, nil))
 			if rec.Body.String() != tc.want {
@@ -356,7 +356,7 @@ func TestFFmpegEarlyExitReleasesDownloaderPipe(t *testing.T) {
 	defer cancel()
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, DefaultPath, nil)
 	rec := httptest.NewRecorder()
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 	if ctx.Err() != nil || rec.Body.String() != "partial audio\n" {
 		t.Fatalf("stream failed to return promptly: body = %q, context = %v", rec.Body.String(), ctx.Err())
 	}
@@ -410,7 +410,7 @@ exec /bin/cat
 	srv := NewServer(cfg)
 	req := httptest.NewRequest(http.MethodGet, DefaultPath, nil)
 	rec := httptest.NewRecorder()
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], infoPath)
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], func(context.Context) string { return infoPath })
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "fresh audio" {
 		t.Fatalf("fallback response = %d %q", rec.Code, rec.Body.String())
@@ -428,7 +428,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		srv := NewServer(ServerConfig{})
 		req := httptest.NewRequest(http.MethodPost, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
 		}
@@ -441,7 +441,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -454,7 +454,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -468,7 +468,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -488,7 +488,7 @@ func TestHandleStreamWritesICYMetadata(t *testing.T) {
 	req.Header.Set("Icy-MetaData", "1")
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -518,7 +518,7 @@ func TestHandleStreamFiniteTrackIgnoresICYMetadataRequest(t *testing.T) {
 	req.Header.Set("Icy-MetaData", "1")
 	rec := httptest.NewRecorder()
 
-	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())

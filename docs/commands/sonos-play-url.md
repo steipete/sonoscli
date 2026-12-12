@@ -40,6 +40,8 @@ A URL is treated as a playlist when it points to an unambiguous YouTube / YouTub
 2. Starts a single local proxy that exposes `/track-001.mp3`, `/track-002.mp3`, … each backed by its own `yt-dlp -o - | ffmpeg → MP3` pipeline.
 3. Clears the queue, calls `AddURIToQueue` once per track (with DIDL metadata derived from the title and reported duration), then plays from track 1.
 
+The proxy prepares the first two extractions at startup. Each track GET starts preparation for that track and the next one, then waits for its own saved extraction. HEAD requests can return immediately. If preparation fails, the proxy tries downloading from the page URL and can prepare it again on a later request.
+
 Use `--playlist` to force playlist mode on an ambiguous watch+playlist URL (`?v=…&list=…`) or another `yt-dlp` playlist page. Use `--no-playlist` to force single-track mode. `--playlist-limit N` caps the number of items enqueued.
 
 ## Flags
@@ -82,6 +84,6 @@ The command launches the proxy in the background. On Unix, playback can continue
 
 For a single media page, `play-url` resolves it once and the proxy gives the saved extraction to `yt-dlp` for each connection. If a download produces no audio, the proxy retries that connection once by asking `yt-dlp` to fetch the page URL again.
 
-After asking Sonos to play a single item, the command checks the speaker's transport state every 250 ms for up to 20 seconds. Two consecutive `STOPPED` or `NO_MEDIA_PRESENT` states stop the proxy and report `speaker stopped before audio started (daemon log: <path>)` unless the proxy reports that it delivered the audio in full. The proxy stays available for three idle seconds after delivery so the speaker can reconnect after a probe.
+After asking Sonos to play a single item or the first playlist track, the command checks the speaker's transport state every 250 ms for up to 20 seconds. Two consecutive `STOPPED` or `NO_MEDIA_PRESENT` states stop the proxy and report `speaker stopped before audio started (daemon log: <path>)` unless the proxy reports that it delivered the audio in full. A single-item proxy stays available for three idle seconds after delivery so the speaker can reconnect after a probe.
 
 The command returns success if Sonos reports `PLAYING`, the check times out, or the transport state cannot be read. JSON output includes `state` with the last observed transport state, or an empty string if the check could not read one.

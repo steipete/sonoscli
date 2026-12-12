@@ -62,13 +62,13 @@ Only the actions actually needed by the CLI are wired up. Adding a new action is
 The daemon keeps Sonos on a simple MP3 stream while your machine handles the messy side:
 
 - direct media URLs go through `ffmpeg`;
-- for a single YouTube or other media page resolved by `yt-dlp`, the daemon writes the extraction JSON to one private temporary file and reuses it for each download. A download that produces no audio is retried once using the page URL. The daemon removes the file on exit;
+- for `yt-dlp` tracks, the daemon saves each extraction in a private temporary file and reuses it across downloads. A failed preparation or an empty download falls back to the page URL. The daemon removes the files on exit;
 - HLS-only YouTube formats are downloaded by `yt-dlp` and piped into `ffmpeg`;
-- YouTube / YouTube Music playlists expose one local MP3 path per track, then queue those paths with Sonos metadata.
+- YouTube / YouTube Music playlists expose one local MP3 path per track, then queue those paths with Sonos metadata. The proxy prepares the first two tracks at startup and looks ahead one track on each GET. Requests for the same track share preparation, which continues if a probe disconnects.
 
 The proxy exits after EOF or an idle timeout. On Unix, it runs in a separate session to survive terminal closure. The foreground command stops it if setting up playback or queueing tracks fails.
 
-For a single item, the foreground command polls AVTransport after `Play` for up to 20 seconds. After two consecutive stopped or no-media states, it checks the token-protected health endpoint for full stream delivery. A completed single-item proxy stays available for three idle seconds so the speaker can reconnect after a probe and the foreground can check completion.
+The foreground command polls AVTransport after starting a single item or the first playlist track for up to 20 seconds. After two consecutive stopped or no-media states, it checks the token-protected health endpoint for full stream delivery. A completed single-item proxy stays available for three idle seconds so the speaker can reconnect after a probe and the foreground can check completion.
 
 ## Output
 

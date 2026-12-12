@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 const (
@@ -32,7 +33,10 @@ type Stream struct {
 }
 
 func (r Runner) Resolve(ctx context.Context, rawURL string) (Stream, error) {
-	output, err := run(r.mediaCommand(ctx, rawURL, "-j"))
+	cmd := r.mediaCommand(ctx, rawURL, "-j")
+	// A wrapper's child can retain stdout or stderr after cancellation.
+	cmd.WaitDelay = 250 * time.Millisecond
+	output, err := run(cmd)
 	if err != nil {
 		return Stream{}, err
 	}

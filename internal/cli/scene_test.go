@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,8 @@ func (f *fakeSceneTopologyGetter) GetTopology(ctx context.Context) (sonos.Topolo
 }
 
 type fakeSceneSpeaker struct {
-	ip string
+	ip    string
+	calls *[]string
 
 	volume int
 	mute   bool
@@ -68,6 +70,7 @@ type fakeSceneSpeaker struct {
 	leaveCalls int
 	joinCalls  int
 	joinUUID   string
+	joinErr    error
 
 	setVolCalls int
 	setVolValue int
@@ -83,28 +86,38 @@ type fakeSceneSpeaker struct {
 }
 
 func (f *fakeSceneSpeaker) LeaveGroup(ctx context.Context) error {
+	f.record("leave")
 	f.leaveCalls++
 	return f.leaveErr
 }
 
 func (f *fakeSceneSpeaker) JoinGroup(ctx context.Context, coordinatorUUID string) error {
+	f.record("join " + coordinatorUUID)
 	f.joinCalls++
 	f.joinUUID = coordinatorUUID
-	return nil
+	return f.joinErr
 }
 
 func (f *fakeSceneSpeaker) GetVolume(ctx context.Context) (int, error) { return f.volume, f.volumeErr }
 
 func (f *fakeSceneSpeaker) SetVolume(ctx context.Context, volume int) error {
+	f.record("set volume")
 	f.setVolCalls++
 	f.setVolValue = volume
 	return f.setVolErr
 }
 func (f *fakeSceneSpeaker) GetMute(ctx context.Context) (bool, error) { return f.mute, f.muteErr }
 func (f *fakeSceneSpeaker) SetMute(ctx context.Context, mute bool) error {
+	f.record("set mute")
 	f.setMuteCalls++
 	f.setMuteValue = mute
 	return f.setMuteErr
+}
+
+func (f *fakeSceneSpeaker) record(action string) {
+	if f.calls != nil {
+		*f.calls = append(*f.calls, f.ip+" "+action)
+	}
 }
 
 func TestSceneTopologyExplicitIPBypassesDiscovery(t *testing.T) {
@@ -229,12 +242,17 @@ func TestSceneApplyUngroupsJoinsAndRestoresAudio(t *testing.T) {
 			"192.168.1.12": {Name: "C", IP: "192.168.1.12", UUID: "RINCON_C_INVISIBLE", IsVisible: false},
 		},
 	}
+	top.Groups = []sonos.Group{{
+		Coordinator: top.ByIP["192.168.1.11"],
+		Members:     []sonos.Member{top.ByIP["192.168.1.11"], top.ByIP["192.168.1.10"], top.ByIP["192.168.1.12"]},
+	}}
 
 	store := &fakeSceneStore{scenes: map[string]scenes.Scene{"Work": scene}}
+	var calls []string
 	speakers := map[string]*fakeSceneSpeaker{
-		"192.168.1.10": {ip: "192.168.1.10"},
-		"192.168.1.11": {ip: "192.168.1.11"},
-		"192.168.1.12": {ip: "192.168.1.12"},
+		"192.168.1.10": {ip: "192.168.1.10", calls: &calls},
+		"192.168.1.11": {ip: "192.168.1.11", calls: &calls},
+		"192.168.1.12": {ip: "192.168.1.12", calls: &calls},
 	}
 
 	origStore := newSceneStore
@@ -267,7 +285,7 @@ func TestSceneApplyUngroupsJoinsAndRestoresAudio(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// Both devices should be ungrouped once.
+	// A leaves to take over as coordinator. B leaves before joining A.
 	if speakers["192.168.1.10"].leaveCalls != 1 {
 		t.Fatalf("expected A leaveCalls=1, got %d", speakers["192.168.1.10"].leaveCalls)
 	}
@@ -291,6 +309,14 @@ func TestSceneApplyUngroupsJoinsAndRestoresAudio(t *testing.T) {
 	if s := speakers["192.168.1.12"]; s != nil && (s.leaveCalls != 0 || s.joinCalls != 0 || s.setVolCalls != 0 || s.setMuteCalls != 0) {
 		t.Fatalf("expected invisible device untouched, got %+v", s)
 	}
+	want := []string{
+		"192.168.1.10 leave", "192.168.1.11 leave", "192.168.1.11 join RINCON_A1400",
+		"192.168.1.10 set volume", "192.168.1.10 set mute",
+		"192.168.1.11 set volume", "192.168.1.11 set mute",
+	}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
 }
 
 func TestSceneApplyReportsLeaveAndLevelErrors(t *testing.T) {
@@ -312,6 +338,10 @@ func TestSceneApplyReportsLeaveAndLevelErrors(t *testing.T) {
 			"192.168.1.11": {Name: "B", IP: "192.168.1.11", UUID: "RINCON_B1400", IsVisible: true},
 		},
 	}
+	top.Groups = []sonos.Group{{
+		Coordinator: top.ByIP["192.168.1.11"],
+		Members:     []sonos.Member{top.ByIP["192.168.1.11"], top.ByIP["192.168.1.10"]},
+	}}
 	origStore := newSceneStore
 	origTG := newSceneTopologyGetter
 	origClient := newSceneSpeakerClient
@@ -330,6 +360,7 @@ func TestSceneApplyReportsLeaveAndLevelErrors(t *testing.T) {
 		want    string
 	}{
 		{name: "leave", speaker: &fakeSceneSpeaker{ip: "192.168.1.10", leaveErr: errors.New("busy")}, want: "leave group for A"},
+		{name: "join", speaker: &fakeSceneSpeaker{ip: "192.168.1.11", joinErr: errors.New("busy")}, want: "join group for B"},
 		{name: "mute", speaker: &fakeSceneSpeaker{ip: "192.168.1.10", setMuteErr: errors.New("busy")}, want: "set mute for A"},
 		{name: "volume", speaker: &fakeSceneSpeaker{ip: "192.168.1.10", setVolErr: errors.New("busy")}, want: "set volume for A"},
 	}
@@ -337,9 +368,10 @@ func TestSceneApplyReportsLeaveAndLevelErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &fakeSceneStore{scenes: map[string]scenes.Scene{"Work": scene}}
 			speakers := map[string]*fakeSceneSpeaker{
-				"192.168.1.10": tc.speaker,
+				"192.168.1.10": {ip: "192.168.1.10"},
 				"192.168.1.11": {ip: "192.168.1.11"},
 			}
+			speakers[tc.speaker.ip] = tc.speaker
 			newSceneStore = func() (scenes.Store, error) { return store, nil }
 			newSceneSpeakerClient = func(ip string, timeout time.Duration) sceneSpeakerClient {
 				return speakers[ip]
@@ -387,6 +419,93 @@ func TestSceneApplyMissingScene(t *testing.T) {
 	cmd.SilenceUsage = true
 	if err := cmd.ExecuteContext(context.Background()); err == nil {
 		t.Fatalf("expected error")
+	}
+}
+
+func TestSceneApplyStandalone(t *testing.T) {
+	a := sonos.Member{Name: "A", UUID: "RINCON_A1400", IP: "192.168.1.10", IsVisible: true, IsCoordinator: true}
+	b := sonos.Member{Name: "B", UUID: "RINCON_B1400", IP: "192.168.1.11", IsVisible: true}
+	top := sonos.Topology{
+		ByName: map[string]sonos.Member{"A": a, "B": b},
+		ByIP:   map[string]sonos.Member{a.IP: a, b.IP: b},
+		Groups: []sonos.Group{{Coordinator: a, Members: []sonos.Member{a, b}}},
+	}
+	scene := scenes.Scene{
+		Name:    "Work",
+		Groups:  []scenes.SceneGroup{{CoordinatorUUID: a.UUID, MemberUUIDs: []string{a.UUID}}},
+		Devices: []scenes.SceneDevice{{UUID: a.UUID, Name: a.Name, IP: "192.0.2.123", Volume: 5}},
+	}
+	origStore := newSceneStore
+	origTG := newSceneTopologyGetter
+	origClient := newSceneSpeakerClient
+	t.Cleanup(func() {
+		newSceneStore = origStore
+		newSceneTopologyGetter = origTG
+		newSceneSpeakerClient = origClient
+	})
+	newSceneStore = func() (scenes.Store, error) {
+		return &fakeSceneStore{scenes: map[string]scenes.Scene{"Work": scene}}, nil
+	}
+	cases := []struct {
+		name    string
+		only    string
+		groups  []sonos.Group
+		want    []string
+		wantErr string
+	}{
+		{
+			name:    "only rejects a room outside the scene before speaker commands",
+			only:    "b",
+			groups:  top.Groups,
+			wantErr: `room "B" is not part of scene "Work"`,
+		},
+		{
+			name:   "only detaches the saved standalone room",
+			only:   "A",
+			groups: top.Groups,
+			want:   []string{a.IP + " leave", a.IP + " set volume", a.IP + " set mute"},
+		},
+		{
+			name: "full apply restores audio without regrouping a matching scene",
+			groups: []sonos.Group{
+				{Coordinator: a, Members: []sonos.Member{a}},
+				{Coordinator: b, Members: []sonos.Member{b}},
+			},
+			want: []string{a.IP + " set volume", a.IP + " set mute"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			top.Groups = tc.groups
+			newSceneTopologyGetter = func(context.Context, time.Duration) (sceneTopologyGetter, error) {
+				return &fakeSceneTopologyGetter{top: top}, nil
+			}
+			var calls []string
+			newSceneSpeakerClient = func(ip string, _ time.Duration) sceneSpeakerClient {
+				return &fakeSceneSpeaker{ip: ip, calls: &calls}
+			}
+			args := []string{"apply", "Work"}
+			if tc.only != "" {
+				args = append(args, "--only", tc.only)
+			}
+			cmd := newSceneCmd(&rootFlags{Timeout: 2 * time.Second})
+			cmd.SetOut(newDiscardWriter())
+			cmd.SetErr(newDiscardWriter())
+			cmd.SetArgs(args)
+			cmd.SilenceErrors = true
+			cmd.SilenceUsage = true
+			err := cmd.ExecuteContext(context.Background())
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(calls, tc.want) {
+				t.Fatalf("calls = %v, want %v", calls, tc.want)
+			}
+		})
 	}
 }
 
@@ -596,6 +715,12 @@ func TestSceneApplyOnlyKeepsGroup(t *testing.T) {
 			"192.168.1.11": {Name: "B", IP: "192.168.1.11", UUID: "RINCON_B1400", IsVisible: true},
 		},
 	}
+	a := top.ByName["A"]
+	b := top.ByName["B"]
+	top.Groups = []sonos.Group{
+		{Coordinator: a, Members: []sonos.Member{a}},
+		{Coordinator: b, Members: []sonos.Member{b}},
+	}
 
 	run := func(t *testing.T, args []string) map[string]*fakeSceneSpeaker {
 		t.Helper()
@@ -676,11 +801,14 @@ func TestSceneApplyOnlyKeepsGroup(t *testing.T) {
 	t.Run("absent coordinator", func(t *testing.T) {
 		savedName := top.ByName
 		savedIP := top.ByIP
+		savedGroups := top.Groups
 		top.ByName = map[string]sonos.Member{"B": savedName["B"]}
 		top.ByIP = map[string]sonos.Member{"192.168.1.11": savedIP["192.168.1.11"]}
+		top.Groups = savedGroups[1:]
 		t.Cleanup(func() {
 			top.ByName = savedName
 			top.ByIP = savedIP
+			top.Groups = savedGroups
 		})
 		speakers := run(t, []string{"apply", "Work", "--only", "B"})
 		b := speakers["192.168.1.11"]
@@ -702,4 +830,57 @@ func firstMute(scene scenes.Scene) bool {
 		return false
 	}
 	return scene.Devices[0].Mute
+}
+
+// An unbonded sub is its own group in the live topology but is not a room.
+func TestSceneIgnoresHiddenSpeakers(t *testing.T) {
+	room := sonos.Member{Name: "Den", IP: "192.168.1.10", UUID: "RINCON_DEN", IsCoordinator: true, IsVisible: true}
+	sub := sonos.Member{Name: "Sub", IP: "192.168.1.11", UUID: "RINCON_SUB", IsCoordinator: true}
+	top := sonos.Topology{
+		Groups: []sonos.Group{
+			{ID: "G1", Coordinator: room, Members: []sonos.Member{room}},
+			{ID: "G2", Coordinator: sub, Members: []sonos.Member{sub}},
+		},
+		ByName: map[string]sonos.Member{"Den": room, "Sub": sub},
+		ByIP:   map[string]sonos.Member{room.IP: room, sub.IP: sub},
+	}
+	store := &fakeSceneStore{}
+	speakerCalls := 0
+	origStore, origTG, origClient := newSceneStore, newSceneTopologyGetter, newSceneSpeakerClient
+	t.Cleanup(func() {
+		newSceneStore, newSceneTopologyGetter, newSceneSpeakerClient = origStore, origTG, origClient
+	})
+	newSceneStore = func() (scenes.Store, error) { return store, nil }
+	newSceneTopologyGetter = func(context.Context, time.Duration) (sceneTopologyGetter, error) {
+		return &fakeSceneTopologyGetter{top: top}, nil
+	}
+	newSceneSpeakerClient = func(ip string, _ time.Duration) sceneSpeakerClient {
+		speakerCalls++
+		return &fakeSceneSpeaker{ip: ip}
+	}
+	run := func(args ...string) error {
+		cmd := newSceneCmd(&rootFlags{Timeout: time.Second})
+		cmd.SetOut(newDiscardWriter())
+		cmd.SetErr(newDiscardWriter())
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs(args)
+		return cmd.ExecuteContext(t.Context())
+	}
+
+	if err := run("save", "Quiet"); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.put.Groups) != 1 || store.put.Groups[0].CoordinatorUUID != room.UUID {
+		t.Fatalf("saved groups = %+v, want only the visible room", store.put.Groups)
+	}
+
+	store.scenes = map[string]scenes.Scene{"Quiet": store.put}
+	speakerCalls = 0
+	err := run("apply", "Quiet", "--only", "Sub")
+	if err == nil || !strings.Contains(err.Error(), "not a room") {
+		t.Fatalf("apply --only hidden speaker: err = %v", err)
+	}
+	if speakerCalls != 0 {
+		t.Fatalf("hidden speaker received %d commands", speakerCalls)
+	}
 }

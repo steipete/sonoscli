@@ -23,15 +23,21 @@ sonos scene apply evening
 sonos scene delete evening
 ```
 
-Apply is idempotent. It stops and reports any speaker command failure; already completed changes are not rolled back.
+Apply is idempotent. It stops at the first failed speaker command and keeps completed changes.
 
-## Targeting one room (experimental)
+## Targeting one room
 
 ```bash
 sonos scene apply evening --only "Kitchen"
 ```
 
-Only restores the parts of the scene that involve the named room. Useful when you don't want to disturb other zones.
+`--only` sends grouping and audio commands only to the named visible room. A room absent from the scene is an error.
+
+- A room saved as standalone leaves if its current group contains another visible room.
+- A saved coordinator of a multi-room group keeps the group it currently leads. If it currently follows another room, it leaves to become a coordinator.
+- A saved member joins the group its saved coordinator currently belongs to. If the rooms are already together or the saved coordinator is absent or invisible, grouping stays as it is. If the selected room leads a different group with other visible rooms, it leaves before joining.
+
+Apply restores the selected room's saved volume before mute, even when its grouping requires no change.
 
 ## What's captured (and what isn't)
 
@@ -57,12 +63,12 @@ sonos open --name "Living Room" spotify:playlist:37i9dQZF1DXcBWIGoYBM5M
 ## How apply works
 
 1. Read current topology.
-2. Compute the diff against the saved scene.
-3. Dissolve groups that conflict.
-4. Re-create the saved groups (each member joins the saved coordinator).
-5. Re-apply per-room volume and mute.
+2. Compare visible rooms against the saved grouping. Groups that already match need no grouping commands.
+3. Execute the required leaves. A saved coordinator leaves if it currently follows another room. A room that leads other visible rooms and needs to join elsewhere leaves first, so the remaining rooms keep their group.
+4. Join rooms to their saved coordinators as needed.
+5. Restore saved per-room volume before mute.
 
-Speakers absent from the current topology are skipped. A command failure on a visible speaker stops the apply operation and returns an error.
+Full apply gives a room its own group when its saved coordinator is absent or invisible. Extra visible rooms leave a group when its coordinator remains in charge of a saved group. Absent or invisible rooms receive no commands.
 
 ## File layout
 

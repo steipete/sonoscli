@@ -195,6 +195,10 @@ Apply a scene later:
 ./sonos scene apply "Evening"
 ```
 
+Apply changes only the groups that differ from the scene, then restores volume
+and mute. To apply just one saved room, use `./sonos scene apply "Evening" --only "Kitchen"`.
+See [Scenes](docs/scenes.md) for how single-room apply handles grouping.
+
 List / delete scenes:
 
 ```bash

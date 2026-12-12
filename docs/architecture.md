@@ -15,7 +15,7 @@ internal/cli/              # Cobra commands, flag plumbing, output formatting
 internal/sonos/            # SOAP client, SSDP, topology, AVTransport, ContentDirectory, RenderingControl
 internal/spotify/          # Optional Spotify Web API client (client credentials only)
 internal/streamproxy/      # Short-lived local MP3 proxy for play-url
-internal/scenes/           # Scene save/apply (grouping + per-room volume/mute)
+internal/scenes/           # Scene snapshots and storage
 internal/appconfig/        # Local config file (~/.config/sonoscli/config.json)
 ```
 
@@ -88,6 +88,6 @@ Local defaults live at `~/.config/sonoscli/config.json` (or the platform equival
 Scenes are stored as JSON next to the config:
 
 - Capture: walk the topology, snapshot each visible zone's coordinator, members, volume, and mute.
-- Apply: dissolve current groups, re-create the saved groups, then re-apply per-room volume/mute.
+- Apply: compute a grouping diff from the live topology, execute leaves before joins, and restore per-room volume before mute. Full apply and `--only` use the same planner in `internal/cli`.
 
-Apply is best-effort and idempotent — running `scene apply evening` twice is safe.
+Reapplying a scene with matching groups issues no grouping commands.

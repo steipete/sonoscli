@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -237,7 +238,43 @@ func getTopology(ctx context.Context, flags *rootFlags, names ...string) (sonos.
 			return true
 		}
 	}
-	return discoverTopology(ctx, opts)
+	top, err := discoverTopology(ctx, opts)
+	if err != nil {
+		return sonos.Topology{}, err
+	}
+	return refreshRoomGroups(ctx, top, flags.Timeout, targets...), nil
+}
+
+func refreshRoomGroups(ctx context.Context, top sonos.Topology, timeout time.Duration, names ...string) sonos.Topology {
+	seen := map[string]bool{top.ResponderIP: true}
+	var ips []string
+	for _, name := range names {
+		room, err := top.FindRoom(name)
+		if err == nil && room.IsVisible && !seen[room.IP] {
+			seen[room.IP] = true
+			ips = append(ips, room.IP)
+		}
+	}
+	if len(ips) == 0 {
+		return top
+	}
+	if timeout <= 0 || timeout > 2*time.Second {
+		timeout = 2 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	views := make([]sonos.Topology, len(ips))
+	var queries sync.WaitGroup
+	for i, ip := range ips {
+		queries.Go(func() {
+			if view, err := newSonosClient(ip, timeout).GetTopology(ctx); err == nil {
+				views[i] = view
+			}
+		})
+	}
+	queries.Wait()
+	// The speaker behind top has already answered for itself.
+	return top.WithOwnGroups(append(views, top))
 }
 
 func resolveRoomIPs(ctx context.Context, flags *rootFlags) (speakerIP, coordinatorIP string, err error) {

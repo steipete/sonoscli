@@ -120,6 +120,9 @@ func discoverTopology(ctx context.Context, timeout time.Duration, match func(Top
 		window = timeout / 2
 	}
 	search := searchTopologies(ctx, timeout, window, match)
+	if search.matched != nil {
+		return search.matched.WithOwnGroups(search.replies), nil, nil
+	}
 	var hidden Topology
 	if len(search.replies) > 0 {
 		top := chooseTopology(search.replies)
@@ -171,6 +174,7 @@ type topologyReply struct {
 
 type topologySearch struct {
 	replies     []Topology
+	matched     *Topology
 	responses   []ssdpResult
 	err         error
 	topologyErr error
@@ -249,7 +253,7 @@ func searchTopologies(ctx context.Context, timeout, window time.Duration, match 
 			}
 			collected.replies = append(collected.replies, reply.Topology)
 			if match != nil && authoritative(reply.Topology) && match(reply.Topology) {
-				collected.replies = []Topology{reply.Topology}
+				collected.matched = &reply.Topology
 				return collected
 			}
 		}
@@ -267,26 +271,28 @@ func authoritative(top Topology) bool {
 	return hasMember(top, func(m Member) bool { return m.IsVisible && m.IP == top.ResponderIP })
 }
 
-// chooseTopology returns the view most speakers agree on, not the largest one: an
-// unbonded, invisible speaker can keep a stale topology with rooms that are long gone.
+// chooseTopology takes the view most speakers agree on, not the largest one: an
+// unbonded, invisible speaker can report rooms that are long gone. Every room that
+// answered then settles its own group; the vote covers the silent ones.
 func chooseTopology(replies []Topology) Topology {
-	visible := slices.DeleteFunc(slices.Clone(replies), func(t Topology) bool { return !authoritative(t) })
-	if len(visible) > 0 {
-		replies = visible
+	candidates := slices.DeleteFunc(slices.Clone(replies), func(t Topology) bool { return !authoritative(t) })
+	if len(candidates) == 0 {
+		candidates = replies
 	}
 	votes := make(map[string]int)
-	for _, top := range replies {
+	for _, top := range candidates {
 		votes[top.memberKey()]++
 		votes[top.groupingKey()]++
 	}
-	return slices.MaxFunc(replies, func(a, b Topology) int {
+	base := slices.MaxFunc(candidates, func(a, b Topology) int {
 		return cmp.Or(
 			cmp.Compare(votes[a.memberKey()], votes[b.memberKey()]),
-			cmp.Compare(strings.Count(a.memberKey(), "\n"), strings.Count(b.memberKey(), "\n")),
+			cmp.Compare(len(a.ByIP), len(b.ByIP)),
 			cmp.Compare(votes[a.groupingKey()], votes[b.groupingKey()]),
 			cmp.Compare(b.ResponderIP, a.ResponderIP),
 		)
 	})
+	return base.WithOwnGroups(replies)
 }
 
 func (t Topology) memberKey() string {

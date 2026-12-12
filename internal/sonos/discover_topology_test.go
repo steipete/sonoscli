@@ -107,6 +107,28 @@ func TestDiscoverTopologyPrefersAgreementOverLargerSet(t *testing.T) {
 	}
 }
 
+func TestDiscoverTopologyMatchAppliesEarlierReplies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		den := Member{IP: "192.0.2.10", Name: "Den", IsVisible: true}
+		kitchen := Member{IP: "192.0.2.11", Name: "Kitchen", IsVisible: true}
+		stubTopologyDiscovery(t, respondFrom(den.IP, kitchen.IP),
+			func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
+				if ip == den.IP {
+					return ownView(den, ownGroup("den", den, den)), nil
+				}
+				time.Sleep(time.Millisecond)
+				return ownView(kitchen, ownGroup("kitchen", kitchen, kitchen, den)), nil
+			})
+		top, err := DiscoverTopology(t.Context(), TopologyOptions{
+			Match: func(top Topology) bool { return top.HasRoomName("Kitchen") },
+		})
+		group, found := top.GroupForIP(den.IP)
+		if err != nil || top.ResponderIP != kitchen.IP || !found || group.Coordinator.IP != den.IP {
+			t.Fatalf("DiscoverTopology = %+v, %v, want Kitchen's reply with Den coordinating itself", top, err)
+		}
+	})
+}
+
 func TestDiscoverTopologyWaitsOnlyForGraceWhenAResponderHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const hangingIP = "192.0.2.10"
@@ -221,28 +243,23 @@ func TestDiscoverTopologyCallerCancellationStopsSearchAndQueries(t *testing.T) {
 	})
 }
 
-func TestDiscoverTopologyPrefersMajorityGrouping(t *testing.T) {
-	den := Member{IP: "192.0.2.9", Name: "Den", IsVisible: true}
+func TestDiscoverTopologyUsesOwnGroupDespiteStaleMajority(t *testing.T) {
+	den := Member{IP: "192.0.2.12", Name: "Den", IsVisible: true}
 	kitchen := Member{IP: "192.0.2.11", Name: "Kitchen", IsVisible: true}
-	office := Member{IP: "192.0.2.12", Name: "Office", IsVisible: true}
-	stable := Topology{Groups: []Group{
-		{Coordinator: den, Members: []Member{den}},
-		{Coordinator: kitchen, Members: []Member{kitchen, office}},
-	}}
-	stale := Topology{Groups: []Group{
-		{Coordinator: kitchen, Members: []Member{kitchen, den, office}},
-	}}
+	office := Member{IP: "192.0.2.13", Name: "Office", IsVisible: true}
+	stable := ownView(den, ownGroup("den", den, den), ownGroup("kitchen", kitchen, kitchen, office))
+	stale := ownView(kitchen, ownGroup("kitchen", kitchen, kitchen, den, office))
 	stubTopologyDiscovery(t, respondFrom(den.IP, kitchen.IP, office.IP),
 		func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
 			if ip == den.IP {
-				return stale, nil
+				return stable, nil
 			}
-			return stable, nil
+			return stale, nil
 		})
 	top, err := DiscoverTopology(t.Context(), TopologyOptions{})
 	group, found := top.GroupForIP(den.IP)
 	if err != nil || !found || group.Coordinator.IP != den.IP || top.ResponderIP != kitchen.IP {
-		t.Fatalf("Den group = %+v, found=%t, error=%v, want the grouping two of three speakers report", group, found, err)
+		t.Fatalf("Den group = %+v, found=%t, error=%v, want Den's own grouping", group, found, err)
 	}
 }
 
@@ -267,5 +284,29 @@ func TestDiscoverTopologyScansWhenOnlyAHiddenSpeakerAnswers(t *testing.T) {
 	top, err = DiscoverTopology(t.Context(), TopologyOptions{})
 	if err != nil || top.ResponderIP != sub.IP {
 		t.Fatalf("DiscoverTopology = %+v, %v, want the hidden speaker as a last resort", top, err)
+	}
+}
+
+func TestDiscoverTopologyUsesMajorityForASilentRoom(t *testing.T) {
+	attic := Member{IP: "192.0.2.10", Name: "Attic", IsVisible: true}
+	kitchen := Member{IP: "192.0.2.11", Name: "Kitchen", IsVisible: true}
+	office := Member{IP: "192.0.2.12", Name: "Office", IsVisible: true}
+	silent := Member{IP: "192.0.2.13", Name: "Den", IsVisible: true}
+	atticGroup, officeGroup := ownGroup("attic", attic, attic), ownGroup("office", office, office)
+	stubTopologyDiscovery(t, respondFrom(attic.IP, kitchen.IP, office.IP),
+		func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
+			switch ip {
+			case attic.IP: // lowest address, outdated
+				return ownView(attic, atticGroup, ownGroup("kitchen", kitchen, kitchen), officeGroup, ownGroup("den", silent, silent)), nil
+			case kitchen.IP:
+				return ownView(kitchen, atticGroup, ownGroup("kitchen", kitchen, kitchen, silent), officeGroup), nil
+			default:
+				return ownView(office, atticGroup, ownGroup("kitchen", kitchen, kitchen, silent), officeGroup), nil
+			}
+		})
+	top, err := DiscoverTopology(t.Context(), TopologyOptions{})
+	group, _ := top.GroupForIP(silent.IP)
+	if err != nil || group.Coordinator.IP != kitchen.IP {
+		t.Fatalf("silent room grouped under %+v, %v, want the group two of three speakers report", group.Coordinator, err)
 	}
 }

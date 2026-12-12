@@ -35,6 +35,8 @@ Commands that need a speaker follow the same targeting path:
 
 `ZoneGroupTopology.GetZoneGroupState` returns groups, coordinators, rooms, and bonded satellites. Discovery queries SSDP responders concurrently and prefers the member set agreed on by multiple speakers. A named command can use an exact or case-insensitive match from a visible responder as soon as it arrives.
 
+Each visible responder supplies the coordinator for its own room within the selected member set. Rooms that cannot be reached directly use the grouping available from discovery.
+
 Commands that need topology fetch it for each invocation. Shell completion separately caches room names for 30 seconds and can use stale names if its discovery request fails. Invisible and bonded devices are omitted from discovery and group status by default. Use `--all` to include them.
 
 See [Discovery](discovery.md) for the SSDP details.

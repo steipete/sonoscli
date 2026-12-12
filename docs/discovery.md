@@ -34,6 +34,8 @@ On:   http://<ip>:1400/ZoneGroupTopology/Control
 
 The response lists groups, coordinators, room members, and bonded satellites. When a responder lists itself as a visible member and its topology has an exact or case-insensitive match for the requested room name, a named command can use that response immediately. Unique substrings are resolved after discovery has selected a topology. SMAPI commands without a target can use the first visible responder.
 
+Named commands check the requested rooms' own grouping in parallel if they did not provide the selected reply, with up to two seconds for the follow-up. `group join --ip` also checks the destination room directly.
+
 Otherwise, discovery collects responses for up to 1.5 seconds (half the discovery timeout when it is 2 seconds or less). Once the SSDP window ends, outstanding topology queries have up to another 250 ms when at least one reply is available. If none has arrived, outstanding queries can use the rest of the timeout. When responders list themselves as visible, only those responders vote. Discovery picks the member set with the most votes, then the larger member set. The lowest responder IP breaks remaining ties. An unbonded invisible subwoofer can still report rooms that have left the system.
 
 `discover` and `group status` show visible rooms by default. Pass `--all` to include invisible and bonded devices.

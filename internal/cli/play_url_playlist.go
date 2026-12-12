@@ -97,7 +97,7 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 	proxyTracks := make([]streamproxy.Track, 0, len(tracks))
 	queueURIs := make([]string, 0, len(tracks))
 	for i, t := range tracks {
-		trackPath := fmt.Sprintf("/track-%03d.mp3", i+1)
+		trackPath := privateStreamPath(fmt.Sprintf("track-%03d.mp3", i+1))
 		proxyTracks = append(proxyTracks, streamproxy.Track{
 			Path: trackPath,
 			Source: streamproxy.Source{

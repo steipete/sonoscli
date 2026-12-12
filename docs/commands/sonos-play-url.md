@@ -37,7 +37,7 @@ sonos play-url <url> --name "<Room>" [flags]
 A URL is treated as a playlist when it points to an unambiguous YouTube / YouTube Music playlist page (`?list=…` with no video id). In that case `play-url`:
 
 1. Enumerates every item with `yt-dlp --flat-playlist`.
-2. Starts a single local proxy that exposes `/track-001.mp3`, `/track-002.mp3`, … each backed by its own `yt-dlp -o - | ffmpeg → MP3` pipeline.
+2. Starts a single local proxy that exposes `track-001.mp3`, `track-002.mp3`, … under unguessable paths, each backed by its own `yt-dlp -o - | ffmpeg → MP3` pipeline.
 3. Clears the queue, calls `AddURIToQueue` once per track (with DIDL metadata derived from the title and reported duration), then plays from track 1.
 
 The proxy prepares the first two extractions at startup. Each track GET starts preparation for that track and the next one, then waits for its own saved extraction. HEAD requests can return immediately. If preparation fails, the proxy tries downloading from the page URL and can prepare it again on a later request.

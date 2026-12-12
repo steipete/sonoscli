@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -109,8 +110,10 @@ NA	NA	Youtube	bbb	245.5	Bravo
 	if len(fake.added) != 2 {
 		t.Fatalf("AddURIToQueue calls = %d, want 2", len(fake.added))
 	}
-	if fake.added[0] != "http://192.168.0.25:8877/track-001.mp3" || fake.added[1] != "http://192.168.0.25:8877/track-002.mp3" {
-		t.Fatalf("unexpected queue URIs: %+v", fake.added)
+	for i, uri := range fake.added {
+		if uri != "http://192.168.0.25:8877"+gotCfg.Tracks[i].Path || !strings.HasSuffix(uri, fmt.Sprintf("/track-%03d.mp3", i+1)) {
+			t.Fatalf("queue URI %d = %q, daemon serves %q", i, uri, gotCfg.Tracks[i].Path)
+		}
 	}
 	if fake.playedTrack != 1 {
 		t.Fatalf("playedTrack = %d, want 1", fake.playedTrack)

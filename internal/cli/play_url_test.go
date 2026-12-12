@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -58,9 +59,6 @@ func TestPlayURLCmdStartsDaemonAndPlaysProxy(t *testing.T) {
 	launchStreamDaemon = func(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
 		gotCfg = cfg
 		gotPublicURL = publicURL
-		if cfg.Path != "/Sonos%20CLI.mp3" {
-			t.Fatalf("unexpected proxy path: %q", cfg.Path)
-		}
 		return streamDaemonInfo{PID: 1234, PublicURL: publicURL, LogPath: "/tmp/streamd.log", stop: func() { stopped = true }}, nil
 	}
 
@@ -75,13 +73,16 @@ func TestPlayURLCmdStartsDaemonAndPlaysProxy(t *testing.T) {
 		}
 	})
 
-	if gotPublicURL != "http://192.168.0.25:8877/Sonos%20CLI.mp3" {
+	if !regexp.MustCompile(`^/[A-Z2-7]{26}/Sonos%20CLI\.mp3$`).MatchString(gotCfg.Path) {
+		t.Fatalf("proxy path can be guessed: %q", gotCfg.Path)
+	}
+	if gotPublicURL != "http://192.168.0.25:8877"+gotCfg.Path {
 		t.Fatalf("unexpected public URL: %q", gotPublicURL)
 	}
 	if gotCfg.Source.URL != "https://example.com/episode.mp3" {
 		t.Fatalf("unexpected source: %+v", gotCfg.Source)
 	}
-	if fake.uri != "http://192.168.0.25:8877/Sonos%20CLI.mp3" {
+	if fake.uri != gotPublicURL {
 		t.Fatalf("unexpected proxy URI: %q", fake.uri)
 	}
 	if !strings.Contains(fake.meta, "episode.mp3") {

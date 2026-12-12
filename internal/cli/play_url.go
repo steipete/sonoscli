@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,7 +159,7 @@ func runSingleStream(cmd *cobra.Command, flags *rootFlags, rawURL, action string
 		}
 	}
 
-	proxyPath := "/Sonos%20CLI.mp3"
+	proxyPath := privateStreamPath("Sonos%20CLI.mp3")
 	publicURL := fmt.Sprintf("http://%s:%d%s", localIP, listenPort, proxyPath)
 	cfg := streamproxy.ServerConfig{
 		Source:      src,
@@ -215,6 +216,12 @@ func runSingleStream(cmd *cobra.Command, flags *rootFlags, rawURL, action string
 	return writeOK(cmd, flags, action, out)
 }
 
+// privateStreamPath keeps other devices on the network from guessing the stream:
+// yt-dlp may be configured with cookies for private media.
+func privateStreamPath(name string) string {
+	return "/" + rand.Text() + "/" + name
+}
+
 func waitForStreamPlayback(ctx context.Context, getTransportInfo func(context.Context) (sonos.TransportInfo, error), daemon streamDaemonInfo) (string, error) {
 	pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -256,13 +263,9 @@ func waitForStreamPlayback(ctx context.Context, getTransportInfo func(context.Co
 }
 
 func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
-	token, err := streamproxy.NewHealthToken()
-	if err != nil {
-		return streamDaemonInfo{}, err
-	}
-	cfg.HealthToken = token
+	cfg.HealthToken = rand.Text()
 
-	cfg, err = cfg.Normalize(ctx)
+	cfg, err := cfg.Normalize(ctx)
 	if err != nil {
 		return streamDaemonInfo{}, err
 	}

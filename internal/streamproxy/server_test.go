@@ -954,18 +954,6 @@ func TestShutdownWhenIdle(t *testing.T) {
 	}
 }
 
-func TestNewHealthToken(t *testing.T) {
-	t.Parallel()
-
-	token, err := NewHealthToken()
-	if err != nil {
-		t.Fatalf("unexpected token error: %v", err)
-	}
-	if len(token) != 32 {
-		t.Fatalf("token length = %d, want 32", len(token))
-	}
-}
-
 func TestWriteICYShortAndWriteError(t *testing.T) {
 	t.Parallel()
 

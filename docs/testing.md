@@ -191,7 +191,7 @@ Use a room you can interrupt. The command starts a short-lived local daemon and 
 - `sonos play-url --name "<room>" --playlist-limit 2 "https://music.youtube.com/playlist?list=PL..."`
 
 Expected:
-- Single URLs start playback through a local `http://<local-ip>:<port>/Sonos%20CLI.mp3` proxy.
+- Single URLs start playback through a local `http://<local-ip>:<port>/<random>/Sonos%20CLI.mp3` proxy.
 - YouTube HLS-only videos play through the `yt-dlp` to `ffmpeg` pipeline instead of failing after the command returns.
 - Playlist mode clears the queue, enqueues one local MP3 URL per track, and starts at track 1.
 - The proxy exits after EOF or after the idle timeout when playback is abandoned.

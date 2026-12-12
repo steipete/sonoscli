@@ -16,6 +16,7 @@ internal/sonos/            # SOAP client, SSDP, topology, AVTransport, ContentDi
 internal/spotify/          # Optional Spotify Web API client (client credentials only)
 internal/streamproxy/      # Short-lived local MP3 proxy for play-url
 internal/ytdlp/            # Shared yt-dlp resolution, playlist enumeration, and download commands
+internal/jsonfile/         # Shared JSON reads and atomic file replacement
 internal/scenes/           # Scene snapshots and storage
 internal/appconfig/        # Local config file (~/.config/sonoscli/config.json)
 ```

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +10,24 @@ import (
 
 	"github.com/steipete/sonoscli/internal/appconfig"
 )
+
+func TestRootReportsPathOfMalformedConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := appconfig.NewFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := loadAppConfig
+	t.Cleanup(func() { loadAppConfig = original })
+	loadAppConfig = store.Load
+
+	if _, _, err := newRootCmd(); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("newRootCmd error = %v, want path %q", err, path)
+	}
+}
 
 func TestConfigSetGetUnset(t *testing.T) {
 	flags := &rootFlags{Timeout: 2 * time.Second, Format: formatPlain}

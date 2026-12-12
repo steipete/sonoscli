@@ -1,11 +1,12 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/steipete/sonoscli/internal/jsonfile"
 )
 
 const nameCompletionCacheTTL = 30 * time.Second
@@ -21,17 +22,8 @@ func readNameCompletionCacheFile() (nameCompletionCacheFile, bool) {
 		return nameCompletionCacheFile{}, false
 	}
 
-	raw, err := os.ReadFile(path) //nolint:gosec // Cache path is derived from the user's config directory.
-	if err != nil {
-		return nameCompletionCacheFile{}, false
-	}
-	// Avoid large reads if the cache ever gets corrupted.
-	if len(raw) > 64*1024 {
-		return nameCompletionCacheFile{}, false
-	}
-
 	var cache nameCompletionCacheFile
-	if err := json.Unmarshal(raw, &cache); err != nil {
+	if err := jsonfile.Read(path, &cache, 64*1024); err != nil {
 		return nameCompletionCacheFile{}, false
 	}
 	if cache.UpdatedAt.IsZero() || len(cache.Names) == 0 {
@@ -61,36 +53,7 @@ func storeNameCompletions(now time.Time, names []string) error {
 		return err
 	}
 
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return err
-	}
-
-	cache := nameCompletionCacheFile{
-		UpdatedAt: now,
-		Names:     names,
-	}
-	raw, err := json.Marshal(cache)
-	if err != nil {
-		return err
-	}
-
-	f, err := os.CreateTemp(dir, "name-completions-*.json")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-
-	return os.Rename(tmp, path) //nolint:gosec // Atomic rename stays inside the cache directory.
+	return jsonfile.Write(path, nameCompletionCacheFile{UpdatedAt: now, Names: names}, "")
 }
 
 func nameCompletionCachePath() (string, error) {

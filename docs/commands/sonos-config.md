@@ -23,6 +23,8 @@ sonos config path
 # → %AppData%\sonoscli\config.json   (Windows)
 ```
 
+If the config contains invalid JSON, the error names the file to repair.
+
 ## Reading
 
 ```bash

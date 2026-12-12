@@ -3,6 +3,7 @@ package appconfig
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -41,6 +42,67 @@ func TestFileStore_SaveLoad(t *testing.T) {
 	}
 	if fi.Mode().Perm() != 0o600 {
 		t.Fatalf("expected perms 0600, got %o", fi.Mode().Perm())
+	}
+}
+
+func TestFileStoreSaveIgnoresFixedTempPath(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(Config{DefaultRoom: "Office"}); err != nil {
+		t.Fatalf("save with an occupied former temp path: %v", err)
+	}
+}
+
+func TestFileStoreConcurrentSaves(t *testing.T) {
+	t.Parallel()
+
+	s, err := NewFileStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writers sync.WaitGroup
+	for _, room := range []string{"Office", "Kitchen", "Hall"} {
+		writers.Go(func() {
+			for range 10 {
+				if err := s.Save(Config{DefaultRoom: room}); err != nil {
+					t.Errorf("save %q: %v", room, err)
+				}
+			}
+		})
+	}
+	writers.Wait()
+	cfg, err := s.Load()
+	if err != nil || (cfg.DefaultRoom != "Office" && cfg.DefaultRoom != "Kitchen" && cfg.DefaultRoom != "Hall") {
+		t.Fatalf("load after concurrent saves = %+v, %v", cfg, err)
+	}
+}
+
+func TestFileStoreSaveCleansUpAfterFailedRename(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(Config{}); err == nil {
+		t.Fatal("save over a directory succeeded")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || !entries[0].IsDir() || entries[0].Name() != "config.json" {
+		t.Fatalf("directory after failed save = %v, %v", entries, err)
 	}
 }
 

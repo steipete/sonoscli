@@ -1,13 +1,13 @@
 package sonos
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/steipete/sonoscli/internal/jsonfile"
 )
 
 type SMAPITokenPair struct {
@@ -97,16 +97,12 @@ type smapiTokenFileFormat struct {
 }
 
 func (s *FileSMAPITokenStore) readAll() (smapiTokenFileFormat, error) {
-	b, err := os.ReadFile(s.path)
-	if err != nil {
-		if os.IsNotExist(err) {
+	var ff smapiTokenFileFormat
+	if err := jsonfile.Read(s.path, &ff, 0); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return smapiTokenFileFormat{Version: 1, Tokens: map[string]SMAPITokenPair{}}, nil
 		}
 		return smapiTokenFileFormat{}, err
-	}
-	var ff smapiTokenFileFormat
-	if err := json.Unmarshal(b, &ff); err != nil {
-		return smapiTokenFileFormat{}, fmt.Errorf("parse token store: %w", err)
 	}
 	if ff.Version == 0 {
 		ff.Version = 1
@@ -118,19 +114,7 @@ func (s *FileSMAPITokenStore) readAll() (smapiTokenFileFormat, error) {
 }
 
 func (s *FileSMAPITokenStore) writeAll(ff smapiTokenFileFormat) error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(ff, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return jsonfile.Write(s.path, ff, "  ")
 }
 
 func smapiTokenKey(serviceID, householdID string) string {

@@ -480,6 +480,7 @@ Snake-case aliases (`default_room`, `default_timeout`) are accepted too.
 
 ## Troubleshooting
 
+- A config parse error names the local JSON file to repair.
 - `discover` is empty:
   - If SSDP yields no usable topology, `sonoscli` scans local IPv4 subnets for port `1400` and asks the first speaker it finds for topology. Each scan stays within the interface subnet and covers at most a /24.
   - Ensure Wi‑Fi client isolation is off and you’re on the same LAN/subnet.

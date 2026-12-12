@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -61,26 +60,15 @@ func newSceneListCmd(flags *rootFlags) *cobra.Command {
 			if isJSON(flags) {
 				return writeJSON(cmd, metas)
 			}
-			if isTSV(flags) {
-				for _, m := range metas {
-					created := ""
-					if !m.CreatedAt.IsZero() {
-						created = m.CreatedAt.Format(time.RFC3339)
-					}
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", m.Name, created)
-				}
-				return nil
-			}
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-			_, _ = fmt.Fprintf(w, "NAME\tCREATED\n")
+			rows := make([][]string, 0, len(metas))
 			for _, m := range metas {
 				created := ""
 				if !m.CreatedAt.IsZero() {
 					created = m.CreatedAt.Format(time.RFC3339)
 				}
-				_, _ = fmt.Fprintf(w, "%s\t%s\n", m.Name, created)
+				rows = append(rows, []string{m.Name, created})
 			}
-			return w.Flush()
+			return writeTable(cmd, flags, []string{"NAME", "CREATED"}, rows)
 		},
 	}
 }

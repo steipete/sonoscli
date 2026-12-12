@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -79,12 +79,11 @@ func newSMAPIServicesCmd(flags *rootFlags) *cobra.Command {
 				})
 			}
 
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-			_, _ = fmt.Fprintln(w, "NAME\tAUTH\tID\tSERVICETYPE\tSECURE_URI")
+			rows := make([][]string, 0, len(services))
 			for _, s := range services {
-				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Name, s.Auth, s.ID, s.ServiceType, s.SecureURI)
+				rows = append(rows, []string{s.Name, string(s.Auth), s.ID, s.ServiceType, s.SecureURI})
 			}
-			return w.Flush()
+			return writeTable(cmd, flags, []string{"NAME", "AUTH", "ID", "SERVICETYPE", "SECURE_URI"}, rows)
 		},
 	}
 }
@@ -130,10 +129,11 @@ func newSMAPICategoriesCmd(flags *rootFlags) *cobra.Command {
 					"categories":  cats,
 				})
 			}
+			rows := make([][]string, 0, len(cats))
 			for _, c := range cats {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), c)
+				rows = append(rows, []string{c})
 			}
-			return nil
+			return writeTable(cmd, flags, nil, rows)
 		},
 	}
 	cmd.Flags().StringVar(&serviceName, "service", "Spotify", "Music service name (as shown in `sonos smapi services`)")
@@ -504,16 +504,7 @@ func newSMAPISearchCmd(flags *rootFlags) *cobra.Command {
 				})
 			}
 
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-			_, _ = fmt.Fprintln(w, "INDEX\tTYPE\tTITLE\tID")
-			for i, r := range flat {
-				title := r.Title
-				if title == "" {
-					title = r.Summary
-				}
-				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", i+1, r.ItemType, title, r.ID)
-			}
-			return w.Flush()
+			return writeSMAPIItems(cmd, flags, flat)
 		},
 	}
 
@@ -619,16 +610,7 @@ func newSMAPIBrowseCmd(flags *rootFlags) *cobra.Command {
 				})
 			}
 
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-			_, _ = fmt.Fprintln(w, "INDEX\tTYPE\tTITLE\tID")
-			for i, r := range flat {
-				title := r.Title
-				if title == "" {
-					title = r.Summary
-				}
-				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", i+1, r.ItemType, title, r.ID)
-			}
-			return w.Flush()
+			return writeSMAPIItems(cmd, flags, flat)
 		},
 	}
 
@@ -641,6 +623,18 @@ func newSMAPIBrowseCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().IntVar(&index, "index", 1, "Which result to use with --open/--enqueue (1-based)")
 
 	return cmd
+}
+
+func writeSMAPIItems(cmd *cobra.Command, flags *rootFlags, items []sonos.SMAPIItem) error {
+	rows := make([][]string, 0, len(items))
+	for i, item := range items {
+		title := item.Title
+		if title == "" {
+			title = item.Summary
+		}
+		rows = append(rows, []string{strconv.Itoa(i + 1), item.ItemType, title, item.ID})
+	}
+	return writeTable(cmd, flags, []string{"INDEX", "TYPE", "TITLE", "ID"}, rows)
 }
 
 func enqueueSMAPISelection(ctx context.Context, c *sonos.Client, svc sonos.MusicServiceDescriptor, selected sonos.SMAPIItem, playNow bool) error {

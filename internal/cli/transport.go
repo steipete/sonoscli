@@ -1,26 +1,15 @@
 package cli
 
 import (
+	"context"
+
 	"github.com/spf13/cobra"
+	"github.com/steipete/sonoscli/internal/sonos"
 )
 
 func newPlayCmd(flags *rootFlags) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "play",
-		Short: "Resume playback",
-		Long:  "Sends AVTransport.Play to the group coordinator.",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			c, err := coordinatorClient(ctx, flags)
-			if err != nil {
-				return err
-			}
-			if err := c.Play(ctx); err != nil {
-				return err
-			}
-			return writeOK(cmd, flags, "play", map[string]any{"coordinatorIP": c.IP})
-		},
-	}
+	cmd := newTransportCmd(flags, "play", "Resume playback",
+		"Sends AVTransport.Play to the group coordinator.", (*sonos.Client).Play)
 
 	cmd.AddCommand(newPlaySpotifyCmd(flags))
 	cmd.AddCommand(newPlayYouTubeCmd(flags))
@@ -28,77 +17,40 @@ func newPlayCmd(flags *rootFlags) *cobra.Command {
 }
 
 func newPauseCmd(flags *rootFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "pause",
-		Short: "Pause playback",
-		Long:  "Sends AVTransport.Pause to the group coordinator.",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			c, err := coordinatorClient(ctx, flags)
-			if err != nil {
-				return err
-			}
-			if err := c.Pause(ctx); err != nil {
-				return err
-			}
-			return writeOK(cmd, flags, "pause", map[string]any{"coordinatorIP": c.IP})
-		},
-	}
+	return newTransportCmd(flags, "pause", "Pause playback",
+		"Sends AVTransport.Pause to the group coordinator.", (*sonos.Client).Pause)
 }
 
 func newStopCmd(flags *rootFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "stop",
-		Short: "Stop playback",
-		Long:  "Sends AVTransport.Stop to the group coordinator. Some sources (e.g. TV input) do not support stop, in which case this becomes a no-op.",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			c, err := coordinatorClient(ctx, flags)
-			if err != nil {
-				return err
-			}
-			if err := c.StopOrNoop(ctx); err != nil {
-				return err
-			}
-			return writeOK(cmd, flags, "stop", map[string]any{"coordinatorIP": c.IP})
-		},
-	}
+	return newTransportCmd(flags, "stop", "Stop playback",
+		"Sends AVTransport.Stop to the group coordinator. Some sources (e.g. TV input) do not support stop, in which case this becomes a no-op.", (*sonos.Client).StopOrNoop)
 }
 
 func newNextCmd(flags *rootFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "next",
-		Short: "Skip to next track",
-		Long:  "Sends AVTransport.Next to the group coordinator.",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			c, err := coordinatorClient(ctx, flags)
-			if err != nil {
-				return err
-			}
-			if err := c.Next(ctx); err != nil {
-				return err
-			}
-			return writeOK(cmd, flags, "next", map[string]any{"coordinatorIP": c.IP})
-		},
-	}
+	return newTransportCmd(flags, "next", "Skip to next track",
+		"Sends AVTransport.Next to the group coordinator.", (*sonos.Client).Next)
 }
 
 func newPrevCmd(flags *rootFlags) *cobra.Command {
+	return newTransportCmd(flags, "prev", "Go to previous track",
+		"Sends AVTransport.Previous to the group coordinator. If the source rejects previous (common for some streams), it restarts the current track.", (*sonos.Client).PreviousOrRestart)
+}
+
+func newTransportCmd(flags *rootFlags, use, short, long string, run func(*sonos.Client, context.Context) error) *cobra.Command {
 	return &cobra.Command{
-		Use:   "prev",
-		Short: "Go to previous track",
-		Long:  "Sends AVTransport.Previous to the group coordinator. If the source rejects previous (common for some streams), it restarts the current track.",
+		Use:   use,
+		Short: short,
+		Long:  long,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			c, err := coordinatorClient(ctx, flags)
 			if err != nil {
 				return err
 			}
-			if err := c.PreviousOrRestart(ctx); err != nil {
+			if err := run(c, ctx); err != nil {
 				return err
 			}
-			return writeOK(cmd, flags, "prev", map[string]any{"coordinatorIP": c.IP})
+			return writeOK(cmd, flags, use, map[string]any{"coordinatorIP": c.IP})
 		},
 	}
 }

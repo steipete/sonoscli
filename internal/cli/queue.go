@@ -3,9 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/sonos"
@@ -60,27 +58,15 @@ func newQueueListCmd(flags *rootFlags) *cobra.Command {
 			if isJSON(flags) {
 				return writeJSON(cmd, page)
 			}
-			if isTSV(flags) {
-				for _, qi := range page.Items {
-					title := qi.Item.Title
-					if title == "" {
-						title = qi.Item.ID
-					}
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d\t%s\t%s\n", qi.Position, title, qi.Item.URI)
-				}
-				return nil
-			}
-
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-			_, _ = fmt.Fprintf(w, "POS\tTITLE\tURI\n")
+			rows := make([][]string, 0, len(page.Items))
 			for _, qi := range page.Items {
 				title := qi.Item.Title
 				if title == "" {
 					title = qi.Item.ID
 				}
-				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\n", qi.Position, title, qi.Item.URI)
+				rows = append(rows, []string{strconv.Itoa(qi.Position), title, qi.Item.URI})
 			}
-			return w.Flush()
+			return writeTable(cmd, flags, []string{"POS", "TITLE", "URI"}, rows)
 		},
 	}
 

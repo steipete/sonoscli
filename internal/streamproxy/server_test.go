@@ -439,6 +439,75 @@ func TestServeHandlesStreamOverHTTP(t *testing.T) {
 	}
 }
 
+func TestServeDrainsActiveMediaWorkerOnCancel(t *testing.T) {
+	t.Parallel()
+
+	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	script := `#!/bin/sh
+if [ "$1" = "--warmup" ]; then
+  exit 0
+fi
+if [ "$1" = "-version" ]; then
+  printf '%s\n' 'ffmpeg version test'
+  exit 0
+fi
+printf '%s\n' 'stream started'
+exec /bin/cat /dev/zero
+`
+	if err := os.WriteFile(ffmpeg, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	waitForExecutable(t, ffmpeg)
+	addr := "127.0.0.1:" + freeTestTCPPort(t)
+	srv := NewServer(ServerConfig{
+		Addr:       addr,
+		Source:     Source{URL: "https://example.com/episode.mp3"},
+		FFmpegPath: ffmpeg,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	requestCtx, cancelRequest := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancelRequest()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, "http://"+addr+DefaultPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp *http.Response
+	for {
+		resp, err = http.DefaultClient.Do(req)
+		if err == nil {
+			break
+		}
+		if requestCtx.Err() != nil {
+			t.Fatalf("start local stream: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if line, err := bufio.NewReader(resp.Body).ReadString('\n'); line != "stream started\n" || err != nil {
+		t.Fatalf("stream worker output = %q, %v", line, err)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-requestCtx.Done():
+		t.Fatal("server did not drain its stream on shutdown")
+	}
+	srv.mu.Lock()
+	active := srv.active
+	srv.mu.Unlock()
+	if active != 0 {
+		t.Fatalf("Serve returned with %d active stream workers", active)
+	}
+}
+
 func TestServeHandlesMultipleTracks(t *testing.T) {
 	t.Parallel()
 

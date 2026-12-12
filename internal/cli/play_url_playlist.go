@@ -124,6 +124,12 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 	if err != nil {
 		return err
 	}
+	playing := false
+	defer func() {
+		if !playing {
+			daemon.stop()
+		}
+	}()
 
 	// Sonos AddURIToQueue probes each enqueued URI (HEAD, sometimes a short
 	// GET) before returning. With long playlists and the proxy on the same
@@ -154,6 +160,7 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 	if err := target.client.PlayFromQueueTrack(queueCtx, firstTrackNum); err != nil {
 		return err
 	}
+	playing = true
 
 	out := make([]map[string]any, len(tracks))
 	for i, t := range tracks {

@@ -20,6 +20,7 @@ type Server struct {
 	cfg        ServerConfig
 	mu         sync.Mutex
 	active     int
+	streams    sync.WaitGroup
 	lastActive time.Time
 	completed  map[string]bool
 	done       chan struct{}
@@ -54,6 +55,13 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.Preflight(ctx); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		s.mu.Lock()
+		cancel()
+		s.mu.Unlock()
+		s.streams.Wait()
+	}()
 
 	mux := http.NewServeMux()
 	for i, track := range s.cfg.Tracks {
@@ -71,6 +79,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		Addr:              s.cfg.Addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
 	ln, err := net.Listen("tcp", s.cfg.Addr)
@@ -169,6 +178,12 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 	}
 
 	s.mu.Lock()
+	// Stop registering streams before Serve waits for their subprocesses.
+	if r.Context().Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.streams.Add(1)
 	s.active++
 	s.lastActive = time.Now()
 	s.mu.Unlock()
@@ -177,6 +192,7 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 		s.active--
 		s.lastActive = time.Now()
 		s.mu.Unlock()
+		s.streams.Done()
 	}()
 
 	var ytCmd *exec.Cmd
@@ -235,6 +251,7 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 			_ = ytCmd.Wait()
 		}
 	}()
+	defer context.AfterFunc(r.Context(), func() { _ = stdout.Close() })()
 
 	writer := io.Writer(w)
 	if hj, ok := w.(http.Hijacker); ok {
@@ -245,6 +262,7 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		defer context.AfterFunc(r.Context(), func() { _ = conn.Close() })()
 		s.writeRawHeaders(rw, track.Source, streamICY)
 		writer = conn
 	} else {

@@ -25,7 +25,6 @@ type Stream struct {
 	URL        string `json:"url"`
 	WebpageURL string `json:"webpage_url"`
 	Extractor  string `json:"extractor_key"`
-	Thumbnail  string `json:"thumbnail"`
 	FormatID   string `json:"format_id"`
 	Ext        string `json:"ext"`
 	ACodec     string `json:"acodec"`

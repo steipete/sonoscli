@@ -5,11 +5,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/steipete/sonoscli/internal/jsonfile"
 	"github.com/steipete/sonoscli/internal/streamproxy"
 )
 
@@ -20,6 +24,7 @@ func TestPlayURLCmdStartsDaemonAndPlaysProxy(t *testing.T) {
 	fake := &fakeSourceClient{}
 	var gotCfg streamproxy.ServerConfig
 	var gotPublicURL string
+	var stopped bool
 
 	origTarget := newPlayURLTarget
 	origLaunch := launchStreamDaemon
@@ -41,7 +46,7 @@ func TestPlayURLCmdStartsDaemonAndPlaysProxy(t *testing.T) {
 		if cfg.Path != "/Sonos%20CLI.mp3" {
 			t.Fatalf("unexpected proxy path: %q", cfg.Path)
 		}
-		return streamDaemonInfo{PID: 1234, PublicURL: publicURL, LogPath: "/tmp/streamd.log"}, nil
+		return streamDaemonInfo{PID: 1234, PublicURL: publicURL, LogPath: "/tmp/streamd.log", stop: func() { stopped = true }}, nil
 	}
 
 	cmd.SetOut(newDiscardWriter())
@@ -67,6 +72,168 @@ func TestPlayURLCmdStartsDaemonAndPlaysProxy(t *testing.T) {
 	}
 	if fake.playCalls != 1 {
 		t.Fatalf("expected play once, got %d", fake.playCalls)
+	}
+	if stopped {
+		t.Fatal("daemon stopped after successful playback")
+	}
+}
+
+type rejectingPlayURLClient struct {
+	setErr  error
+	playErr error
+}
+
+func (c rejectingPlayURLClient) SetAVTransportURI(context.Context, string, string) error {
+	return c.setErr
+}
+
+func (c rejectingPlayURLClient) Play(context.Context) error { return c.playErr }
+
+func TestPlayURLStopsDaemonWhenSpeakerRejectsPlayback(t *testing.T) {
+	rejected := errors.New("speaker rejected playback")
+	for _, tc := range []struct {
+		name   string
+		client rejectingPlayURLClient
+	}{
+		{"SetAVTransportURI", rejectingPlayURLClient{setErr: rejected}},
+		{"Play", rejectingPlayURLClient{playErr: rejected}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origTarget, origLaunch, origLocalIP := newPlayURLTarget, launchStreamDaemon, chooseLocalIP
+			t.Cleanup(func() {
+				newPlayURLTarget, launchStreamDaemon, chooseLocalIP = origTarget, origLaunch, origLocalIP
+			})
+			newPlayURLTarget = func(context.Context, *rootFlags) (playURLTarget, error) {
+				return playURLTarget{client: tc.client}, nil
+			}
+			chooseLocalIP = func(string) (string, error) { return "127.0.0.1", nil }
+			var stops int
+			launchStreamDaemon = func(context.Context, streamproxy.ServerConfig, string) (streamDaemonInfo, error) {
+				return streamDaemonInfo{stop: func() { stops++ }}, nil
+			}
+
+			cmd := newPlayURLCmd(&rootFlags{Name: "Office"})
+			cmd.SetErr(newDiscardWriter())
+			cmd.SetArgs([]string{"--port", "8877", "https://example.com/episode.mp3"})
+			if err := cmd.ExecuteContext(t.Context()); !errors.Is(err, rejected) || stops != 1 {
+				t.Fatalf("play-url error = %v, daemon stops = %d", err, stops)
+			}
+		})
+	}
+}
+
+func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("LocalAppData", cache)
+	dir, err := streamProxyDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ffmpeg := writeTestExecutable(t, "ffmpeg", "#!/bin/sh\necho 'ffmpeg version test'\n")
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get(streamproxy.HealthTokenQuery) == "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(health.Close)
+
+	original := streamDaemonCommand
+	t.Cleanup(func() { streamDaemonCommand = original })
+	paths := make(chan string, 2)
+	proceed := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	streamDaemonCommand = func(path string) (*exec.Cmd, error) {
+		paths <- path
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return exec.Command("/bin/cat"), nil
+	}
+
+	type launchResult struct {
+		daemon streamDaemonInfo
+		err    error
+	}
+	results := make(chan launchResult, 2)
+	sources := []string{"https://example.com/first.mp3", "https://example.com/second.mp3"}
+	for _, source := range sources {
+		go func() {
+			daemon, err := launchStreamProxyDaemon(ctx, streamproxy.ServerConfig{
+				Source:     streamproxy.Source{URL: source},
+				FFmpegPath: ffmpeg,
+			}, health.URL)
+			results <- launchResult{daemon, err}
+		}()
+	}
+	seenPaths := map[string]bool{}
+	seenSources := map[string]bool{}
+	for range sources {
+		select {
+		case path := <-paths:
+			seenPaths[path] = true
+			var cfg streamproxy.ServerConfig
+			if err := jsonfile.Read(path, &cfg, 0); err != nil {
+				t.Errorf("read daemon config: %v", err)
+			}
+			seenSources[cfg.Source.URL] = true
+		case <-ctx.Done():
+			t.Error(ctx.Err())
+		}
+	}
+	close(proceed)
+	for range sources {
+		result := <-results
+		if result.err != nil {
+			t.Errorf("launch daemon: %v", result.err)
+		} else {
+			defer result.daemon.stop()
+		}
+	}
+	if len(seenPaths) != len(sources) || !seenSources[sources[0]] || !seenSources[sources[1]] {
+		t.Errorf("parallel launches shared config: paths=%v sources=%v", seenPaths, seenSources)
+	}
+	assertOnlyStreamDaemonLog(t, dir)
+
+	streamDaemonCommand = func(string) (*exec.Cmd, error) {
+		return exec.Command("/bin/sh", "-c", "exit 1"), nil
+	}
+	daemon, err := launchStreamProxyDaemon(ctx, streamproxy.ServerConfig{FFmpegPath: ffmpeg}, health.URL)
+	if err == nil {
+		defer daemon.stop()
+		t.Fatal("launch unexpectedly succeeded")
+	}
+	if !strings.Contains(err.Error(), "stream proxy exited before readiness") {
+		t.Fatalf("launch error = %v, want child exit error", err)
+	}
+	assertOnlyStreamDaemonLog(t, dir)
+}
+
+func assertOnlyStreamDaemonLog(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "streamd.log" {
+		t.Errorf("files after launch = %v, %v, want only streamd.log", entries, err)
+	}
+}
+
+func TestStreamDaemonControlCancelsOnlyOnStopRequest(t *testing.T) {
+	for _, input := range []string{"", "\x01"} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := streamDaemonContext(t.Context(), strings.NewReader(input))
+			defer cancel()
+			synctest.Wait()
+			if (ctx.Err() != nil) != (input != "") {
+				t.Errorf("control input %q canceled context: %v", input, ctx.Err())
+			}
+		})
 	}
 }
 

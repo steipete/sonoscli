@@ -27,10 +27,10 @@ type playURLTarget struct {
 }
 
 type streamDaemonInfo struct {
-	PID       int    `json:"pid"`
-	PublicURL string `json:"publicUrl"`
-	LogPath   string `json:"logPath"`
-	Config    string `json:"config"`
+	PID       int
+	PublicURL string
+	LogPath   string
+	stop      func()
 }
 
 var newPlayURLTarget = func(ctx context.Context, flags *rootFlags) (playURLTarget, error) {
@@ -45,6 +45,14 @@ var (
 	launchStreamDaemon = launchStreamProxyDaemon
 	chooseLocalIP      = localIPForRemote
 )
+
+var streamDaemonCommand = func(configPath string) (*exec.Cmd, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return exec.Command(exe, "stream-daemon", "serve", "--config", configPath), nil //nolint:gosec // Re-executes the current binary with its generated config.
+}
 
 func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 	var resolverMode string
@@ -134,6 +142,12 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			playing := false
+			defer func() {
+				if !playing {
+					daemon.stop()
+				}
+			}()
 
 			meta := sonos.BuildStreamProxyMeta(src.DisplayTitle(), src.DisplayProvider())
 			uri := publicURL
@@ -143,6 +157,7 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 			if err := target.client.Play(cmd.Context()); err != nil {
 				return err
 			}
+			playing = true
 
 			return writeOK(cmd, flags, "play-url", map[string]any{
 				"title":     src.DisplayTitle(),
@@ -191,49 +206,73 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 		return streamDaemonInfo{}, err
 	}
 
-	configPath := filepath.Join(dir, "current.json")
-	logPath := filepath.Join(dir, "streamd.log")
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	configFile, err := os.CreateTemp(dir, "stream-*.json")
 	if err != nil {
 		return streamDaemonInfo{}, err
 	}
-	if err := os.WriteFile(configPath, data, 0o600); err != nil {
+	configPath := configFile.Name()
+	defer func() { _ = os.Remove(configPath) }()
+	if err := json.NewEncoder(configFile).Encode(cfg); err != nil {
+		_ = configFile.Close()
+		return streamDaemonInfo{}, err
+	}
+	if err := configFile.Close(); err != nil {
 		return streamDaemonInfo{}, err
 	}
 
-	exe, err := os.Executable()
+	proc, err := streamDaemonCommand(configPath)
 	if err != nil {
 		return streamDaemonInfo{}, err
 	}
+	logPath := filepath.Join(dir, "streamd.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // logPath is created under the user's cache directory.
 	if err != nil {
 		return streamDaemonInfo{}, err
 	}
 	defer func() { _ = logFile.Close() }()
 
-	proc := exec.Command(exe, "stream-daemon", "serve", "--config", configPath) //nolint:gosec // re-executes the current sonos binary with a generated config file.
+	control, stopRequest, err := os.Pipe()
+	if err != nil {
+		return streamDaemonInfo{}, err
+	}
+	defer func() { _ = control.Close() }()
+	proc.Stdin = control
 	proc.Stdout = logFile
 	proc.Stderr = logFile
 	detachProcess(proc)
 	if err := proc.Start(); err != nil {
+		_ = stopRequest.Close()
 		return streamDaemonInfo{}, err
 	}
 	procExited := make(chan error, 1)
+	reaped := make(chan struct{})
 	go func() {
 		procExited <- proc.Wait()
+		_ = stopRequest.Close()
+		close(reaped)
 	}()
+	stop := func() {
+		_, _ = stopRequest.Write([]byte{1})
+		_ = stopRequest.Close()
+		select {
+		case <-reaped:
+		case <-time.After(time.Second):
+			_ = proc.Process.Kill()
+			<-reaped
+		}
+	}
 
 	healthURL, err := streamProxyHealthURL(publicURL, cfg.HealthToken)
 	if err != nil {
-		_ = proc.Process.Kill()
+		stop()
 		return streamDaemonInfo{}, err
 	}
 	if err := waitForStreamProxy(ctx, healthURL, procExited, 5*time.Second); err != nil {
-		_ = proc.Process.Kill()
+		stop()
 		return streamDaemonInfo{}, err
 	}
 
-	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, Config: configPath}, nil
+	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, stop: stop}, nil
 }
 
 func streamProxyDir() (string, error) {

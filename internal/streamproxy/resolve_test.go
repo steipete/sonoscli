@@ -85,7 +85,7 @@ func TestResolveYTDLPSuccess(t *testing.T) {
 	if src.InputURL != "https://cdn.example/audio.m4a" {
 		t.Fatalf("unexpected input URL: %q", src.InputURL)
 	}
-	if src.Provider != "SoundCloud" || src.FormatID != "140" || src.ACodec != "mp4a.40.2" {
+	if src.Provider != "SoundCloud" {
 		t.Fatalf("unexpected source: %+v", src)
 	}
 }

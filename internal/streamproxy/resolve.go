@@ -50,15 +50,11 @@ func (r Resolver) Resolve(ctx context.Context, rawURL string, mode string) (Sour
 	}
 
 	return Source{
-		URL:       raw.WebpageURL,
-		InputURL:  raw.URL,
-		Title:     raw.Title,
-		Provider:  provider,
-		Thumbnail: raw.Thumbnail,
-		UseYTDLP:  true,
-		FormatID:  raw.FormatID,
-		Ext:       raw.Ext,
-		ACodec:    raw.ACodec,
+		URL:      raw.WebpageURL,
+		InputURL: raw.URL,
+		Title:    raw.Title,
+		Provider: provider,
+		UseYTDLP: true,
 	}, nil
 }
 

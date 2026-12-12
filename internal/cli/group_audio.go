@@ -45,10 +45,6 @@ func newGroupVolumeCmd(flags *rootFlags) *cobra.Command {
 			if isJSON(flags) {
 				return writeJSON(cmd, map[string]int{"volume": v})
 			}
-			if isTSV(flags) {
-				_, err := fmt.Fprintf(cmd.OutOrStdout(), "volume\t%d\n", v)
-				return err
-			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), v)
 			return nil
 		},
@@ -106,10 +102,6 @@ func newGroupMuteCmd(flags *rootFlags) *cobra.Command {
 			}
 			if isJSON(flags) {
 				return writeJSON(cmd, map[string]bool{"mute": m})
-			}
-			if isTSV(flags) {
-				_, err := fmt.Fprintf(cmd.OutOrStdout(), "mute\t%t\n", m)
-				return err
 			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), m)
 			return nil

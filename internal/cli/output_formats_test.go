@@ -207,7 +207,7 @@ func TestSMAPITSV(t *testing.T) {
 	}
 }
 
-func TestGroupAudioGetTSV(t *testing.T) {
+func TestGroupAudioGetTSVStaysScalar(t *testing.T) {
 	fake := &fakeGroupAudioClient{groupVolume: 13, groupMute: true}
 	orig := newGroupAudioClient
 	t.Cleanup(func() { newGroupAudioClient = orig })
@@ -215,9 +215,9 @@ func TestGroupAudioGetTSV(t *testing.T) {
 
 	flags := &rootFlags{Name: "Office", Format: formatTSV}
 	t.Run("volume", func(t *testing.T) {
-		assertOutput(t, newGroupVolumeCmd(flags), "volume\t13\n", "get")
+		assertOutput(t, newGroupVolumeCmd(flags), "13\n", "get")
 	})
 	t.Run("mute", func(t *testing.T) {
-		assertOutput(t, newGroupMuteCmd(flags), "mute\ttrue\n", "get")
+		assertOutput(t, newGroupMuteCmd(flags), "true\n", "get")
 	})
 }

@@ -386,6 +386,10 @@ func (c *SMAPIClient) searchCategories(ctx context.Context) (map[string]string, 
 	}
 	if pmapURI == "" {
 		c.searchPrefixMap = map[string]string{}
+		// Older speakers list TuneIn without a presentation map.
+		if strings.EqualFold(c.Service.Name, "TuneIn") {
+			c.searchPrefixMap = map[string]string{"stations": "search:station", "podcasts": "search:show"}
+		}
 		return c.searchPrefixMap, nil
 	}
 

@@ -456,6 +456,14 @@ func TestSMAPI_PresentationMapFetching(t *testing.T) {
 	}
 }
 
+func TestSMAPI_TuneInCategoriesWithoutPresentationMap(t *testing.T) {
+	c := &SMAPIClient{Service: MusicServiceDescriptor{Name: "TuneIn"}}
+	cats, err := c.SearchCategories(t.Context())
+	if err != nil || strings.Join(cats, ",") != "podcasts,stations" {
+		t.Fatalf("categories = %v, %v", cats, err)
+	}
+}
+
 func TestSMAPI_TuneInSearchUsesManifestCategories(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/manifest", func(w http.ResponseWriter, r *http.Request) {

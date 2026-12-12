@@ -124,7 +124,7 @@ func writeStatus(cmd *cobra.Command, flags *rootFlags, out statusOutput) error {
 			continue
 		}
 		if isTSV(flags) {
-			if _, err := fmt.Fprintf(w, "%s\t%s\n", field.key, field.value); err != nil {
+			if _, err := fmt.Fprintf(w, "%s\t%s\n", field.key, tsvCell.Replace(field.value)); err != nil {
 				return err
 			}
 		} else if field.label != "" {

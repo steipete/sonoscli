@@ -286,3 +286,27 @@ func TestDiscoverTopologyScansWhenOnlyAHiddenSpeakerAnswers(t *testing.T) {
 		t.Fatalf("DiscoverTopology = %+v, %v, want the hidden speaker as a last resort", top, err)
 	}
 }
+
+func TestDiscoverTopologyUsesMajorityForASilentRoom(t *testing.T) {
+	attic := Member{IP: "192.0.2.10", Name: "Attic", IsVisible: true}
+	kitchen := Member{IP: "192.0.2.11", Name: "Kitchen", IsVisible: true}
+	office := Member{IP: "192.0.2.12", Name: "Office", IsVisible: true}
+	silent := Member{IP: "192.0.2.13", Name: "Den", IsVisible: true}
+	atticGroup, officeGroup := ownGroup("attic", attic, attic), ownGroup("office", office, office)
+	stubTopologyDiscovery(t, respondFrom(attic.IP, kitchen.IP, office.IP),
+		func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
+			switch ip {
+			case attic.IP: // lowest address, outdated
+				return ownView(attic, atticGroup, ownGroup("kitchen", kitchen, kitchen), officeGroup, ownGroup("den", silent, silent)), nil
+			case kitchen.IP:
+				return ownView(kitchen, atticGroup, ownGroup("kitchen", kitchen, kitchen, silent), officeGroup), nil
+			default:
+				return ownView(office, atticGroup, ownGroup("kitchen", kitchen, kitchen, silent), officeGroup), nil
+			}
+		})
+	top, err := DiscoverTopology(t.Context(), TopologyOptions{})
+	group, _ := top.GroupForIP(silent.IP)
+	if err != nil || group.Coordinator.IP != kitchen.IP {
+		t.Fatalf("silent room grouped under %+v, %v, want the group two of three speakers report", group.Coordinator, err)
+	}
+}

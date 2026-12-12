@@ -271,22 +271,24 @@ func authoritative(top Topology) bool {
 	return hasMember(top, func(m Member) bool { return m.IsVisible && m.IP == top.ResponderIP })
 }
 
-// An unbonded, invisible speaker can report rooms that are long gone.
+// chooseTopology takes the view most speakers agree on, not the largest one: an
+// unbonded, invisible speaker can report rooms that are long gone. Every room that
+// answered then settles its own group; the vote covers the silent ones.
 func chooseTopology(replies []Topology) Topology {
-	visible := slices.DeleteFunc(slices.Clone(replies), func(t Topology) bool { return !authoritative(t) })
-	candidates := replies
-	if len(visible) > 0 {
-		candidates = visible
+	candidates := slices.DeleteFunc(slices.Clone(replies), func(t Topology) bool { return !authoritative(t) })
+	if len(candidates) == 0 {
+		candidates = replies
 	}
 	votes := make(map[string]int)
 	for _, top := range candidates {
 		votes[top.memberKey()]++
+		votes[top.groupingKey()]++
 	}
 	base := slices.MaxFunc(candidates, func(a, b Topology) int {
-		aKey, bKey := a.memberKey(), b.memberKey()
 		return cmp.Or(
-			cmp.Compare(votes[aKey], votes[bKey]),
-			cmp.Compare(strings.Count(aKey, "\n"), strings.Count(bKey, "\n")),
+			cmp.Compare(votes[a.memberKey()], votes[b.memberKey()]),
+			cmp.Compare(len(a.ByIP), len(b.ByIP)),
+			cmp.Compare(votes[a.groupingKey()], votes[b.groupingKey()]),
 			cmp.Compare(b.ResponderIP, a.ResponderIP),
 		)
 	})
@@ -294,10 +296,18 @@ func chooseTopology(replies []Topology) Topology {
 }
 
 func (t Topology) memberKey() string {
+	return t.key(func(_ Group, m Member) string { return m.IP })
+}
+
+func (t Topology) groupingKey() string {
+	return t.key(func(g Group, m Member) string { return m.IP + " in " + g.Coordinator.IP })
+}
+
+func (t Topology) key(describe func(Group, Member) string) string {
 	var parts []string
 	for _, g := range t.Groups {
 		for _, m := range g.Members {
-			parts = append(parts, m.IP)
+			parts = append(parts, describe(g, m))
 		}
 	}
 	slices.Sort(parts)

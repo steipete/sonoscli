@@ -225,3 +225,25 @@ func TestPlayByNameRefreshesGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowUpKeepsTheFirstSpeakersOwnWord(t *testing.T) {
+	room := func(name, ip string) sonos.Member {
+		return sonos.Member{Name: name, IP: ip, UUID: "RINCON_" + name, Location: "http://" + ip + ":1400/xml/device_description.xml", IsVisible: true}
+	}
+	den, kitchen, office := room("Den", "192.0.2.1"), room("Kitchen", "192.0.2.2"), room("Office", "192.0.2.3")
+	// Kitchen answered first and says that it follows Office. Den still names Kitchen.
+	stubCLITopology(t, sonos.Topology{ResponderIP: kitchen.IP, Groups: []sonos.Group{
+		{ID: "office", Coordinator: office, Members: []sonos.Member{office, kitchen}},
+		{ID: "den", Coordinator: den, Members: []sonos.Member{den}},
+	}})
+	stubSonosHTTP(t, func(*http.Request) (*http.Response, error) {
+		return topologyResponse(sonos.Topology{Groups: []sonos.Group{
+			{ID: "kitchen", Coordinator: kitchen, Members: []sonos.Member{kitchen, den}},
+			{ID: "office", Coordinator: office, Members: []sonos.Member{office}},
+		}}), nil
+	})
+	speaker, coordinator, err := resolveRoomIPs(t.Context(), &rootFlags{Name: "Den", Timeout: time.Second})
+	if err != nil || speaker != den.IP || coordinator != office.IP {
+		t.Fatalf("Den resolves to %s under %s, %v; want %s under %s", speaker, coordinator, err, den.IP, office.IP)
+	}
+}

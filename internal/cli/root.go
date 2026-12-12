@@ -273,7 +273,8 @@ func refreshRoomGroups(ctx context.Context, top sonos.Topology, timeout time.Dur
 		})
 	}
 	queries.Wait()
-	return top.WithOwnGroups(views)
+	// The speaker behind top has already answered for itself.
+	return top.WithOwnGroups(append(views, top))
 }
 
 func resolveRoomIPs(ctx context.Context, flags *rootFlags) (speakerIP, coordinatorIP string, err error) {

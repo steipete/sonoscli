@@ -2,233 +2,194 @@ package cli
 
 import (
 	"context"
-	"io"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-func TestWatchCmd_TSVAndMethodNotAllowed(t *testing.T) {
-	callbackCh := make(chan string, 1)
-	subscribedCh := make(chan struct{}, 1)
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/ZoneGroupTopology/Control":
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		case r.Method == "SUBSCRIBE" && r.URL.Path == "/MediaRenderer/AVTransport/Event":
-			cb := strings.Trim(strings.TrimSpace(r.Header.Get("CALLBACK")), "<>")
-			w.Header().Set("SID", "uuid:avt")
-			w.Header().Set("TIMEOUT", "Second-1800")
-			w.WriteHeader(http.StatusOK)
-			select {
-			case callbackCh <- cb:
-			default:
-			}
-			return
-		case r.Method == "SUBSCRIBE" && r.URL.Path == "/MediaRenderer/RenderingControl/Event":
-			w.Header().Set("SID", "uuid:rc")
-			w.Header().Set("TIMEOUT", "Second-1800")
-			w.WriteHeader(http.StatusOK)
-			select {
-			case subscribedCh <- struct{}{}:
-			default:
-			}
-			return
-		case r.Method == "UNSUBSCRIBE":
-			w.WriteHeader(http.StatusOK)
-			return
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			return
+func TestWatchNotifyRejectsOversizedBodies(t *testing.T) {
+	subs := newWatchSubscriptions(&sonos.Client{}, "")
+	for _, tc := range []struct {
+		method string
+		size   int
+		status int
+	}{
+		{http.MethodGet, 0, http.StatusMethodNotAllowed},
+		{"NOTIFY", 1 << 20, http.StatusOK},
+		{"NOTIFY", 1<<20 + 1, http.StatusRequestEntityTooLarge},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(tc.method, "/notify", strings.NewReader(strings.Repeat(" ", tc.size)))
+		r.ContentLength = -1
+		subs.notify(w, r)
+		if w.Code != tc.status {
+			t.Errorf("%s with %d bytes: got HTTP %d, want %d", tc.method, tc.size, w.Code, tc.status)
 		}
-	})
-
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-	u, _ := url.Parse(srv.URL)
-	port, _ := strconv.Atoi(u.Port())
-
-	oldNew := newSonosClient
-	t.Cleanup(func() { newSonosClient = oldNew })
-	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{IP: u.Hostname(), Port: port, HTTP: srv.Client()}
 	}
-
-	flags := &rootFlags{IP: u.Hostname(), Timeout: 2 * time.Second, Format: formatTSV}
-	cmd := newWatchCmd(flags)
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	cmd.SetArgs([]string{"--duration", "200ms"})
-
-	var out syncBuffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	errCh := make(chan error, 1)
-	go func() { errCh <- cmd.ExecuteContext(context.Background()) }()
-
-	var callbackURL string
-	select {
-	case callbackURL = <-callbackCh:
-	case <-time.After(1 * time.Second):
-		t.Fatalf("timed out waiting for callback")
-	}
-	select {
-	case <-subscribedCh:
-	case <-time.After(1 * time.Second):
-		t.Fatalf("timed out waiting for subscriptions")
-	}
-
-	// Ensure non-NOTIFY methods are rejected.
-	resp, err := http.Get(callbackURL)
-	if err != nil {
-		t.Fatalf("GET callback: %v", err)
-	}
-	_, _ = io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405, got %d", resp.StatusCode)
-	}
-
-	// Emit a NOTIFY event.
-	ev := `<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property>` +
-		`<LastChange>` +
-		`&lt;Event xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/AVT/&quot;&gt;` +
-		`&lt;InstanceID val=&quot;0&quot;&gt;` +
-		`&lt;TransportState val=&quot;PLAYING&quot;/&gt;` +
-		`&lt;/InstanceID&gt;` +
-		`&lt;/Event&gt;` +
-		`</LastChange>` +
-		`</e:property></e:propertyset>`
-
-	req, _ := http.NewRequest("NOTIFY", callbackURL, strings.NewReader(ev))
-	req.Header.Set("SID", "uuid:avt")
-	req.Header.Set("SEQ", "1")
-	resp2, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("notify: %v", err)
-	}
-	_, _ = io.ReadAll(resp2.Body)
-	_ = resp2.Body.Close()
-
-	select {
-	case err := <-errCh:
-		if err != nil {
-			t.Fatalf("watch: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("watch did not exit")
-	}
-
-	got := out.String()
-	fields := strings.Split(strings.TrimSpace(got), "\t")
-	if len(fields) != 5 {
-		t.Fatalf("unexpected tsv output: %q", got)
-	}
-	if _, err := time.Parse(time.RFC3339Nano, fields[0]); err != nil {
-		t.Fatalf("unexpected tsv timestamp %q: %v", fields[0], err)
-	}
-	want := []string{"avtransport", "uuid:avt", "transport_state", "PLAYING"}
-	for i, field := range fields[1:] {
-		if field != want[i] {
-			t.Fatalf("unexpected tsv output: %q", got)
-		}
+	if len(subs.events) != 1 {
+		t.Errorf("events = %d, want only the event within the body limit", len(subs.events))
 	}
 }
 
-func TestWatchCmd_PlainParseError(t *testing.T) {
-	callbackCh := make(chan string, 1)
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/ZoneGroupTopology/Control":
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		case r.Method == "SUBSCRIBE" && r.URL.Path == "/MediaRenderer/AVTransport/Event":
-			cb := strings.Trim(strings.TrimSpace(r.Header.Get("CALLBACK")), "<>")
-			w.Header().Set("SID", "uuid:avt")
-			w.Header().Set("TIMEOUT", "Second-1800")
-			w.WriteHeader(http.StatusOK)
-			select {
-			case callbackCh <- cb:
-			default:
+func TestWatchRenewsAtHalfGrantedLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var renewals []time.Duration
+		start := time.Now()
+		subs := watchSubscriptionsForTest(func(r *http.Request) (*http.Response, error) {
+			if r.Method == "UNSUBSCRIBE" {
+				return watchResponse(http.StatusOK, "", ""), nil
 			}
-			return
-		case r.Method == "SUBSCRIBE" && r.URL.Path == "/MediaRenderer/RenderingControl/Event":
-			w.Header().Set("SID", "uuid:rc")
-			w.Header().Set("TIMEOUT", "Second-1800")
-			w.WriteHeader(http.StatusOK)
-			return
-		case r.Method == "UNSUBSCRIBE":
-			w.WriteHeader(http.StatusOK)
-			return
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			return
+			if got := r.Header.Get("TIMEOUT"); got != "Second-1800" {
+				t.Errorf("requested timeout = %q", got)
+			}
+			if strings.Contains(r.URL.Path, "/RenderingControl/") {
+				if r.Header.Get("SID") != "" {
+					t.Error("renewed an infinite lease")
+				}
+				return watchResponse(http.StatusOK, "uuid:rc", "Second-infinite"), nil
+			}
+			if r.Header.Get("SID") == "" {
+				return watchResponse(http.StatusOK, "uuid:avt", "Second-10"), nil
+			}
+			renewals = append(renewals, time.Since(start))
+			if len(renewals) == 1 {
+				return watchResponse(http.StatusOK, "", "Second-4"), nil
+			}
+			return watchResponse(http.StatusOK, "", "Second-infinite"), nil
+		})
+		if err := subs.start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer subs.close()
+		time.Sleep(2 * time.Hour)
+		synctest.Wait()
+		if want := []time.Duration{5 * time.Second, 7 * time.Second}; !slices.Equal(renewals, want) {
+			t.Fatalf("renewed at %v, want %v", renewals, want)
 		}
 	})
+}
 
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-	u, _ := url.Parse(srv.URL)
-	port, _ := strconv.Atoi(u.Port())
+func TestWatchRecoversSubscription(t *testing.T) {
+	for _, networkError := range []bool{false, true} {
+		t.Run(fmt.Sprintf("network_error=%v", networkError), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var attempts []time.Duration
+				var cleaned []string
+				var subs *watchSubscriptions
+				subs = watchSubscriptionsForTest(func(r *http.Request) (*http.Response, error) {
+					sid := r.Header.Get("SID")
+					switch {
+					case r.Method == "UNSUBSCRIBE":
+						if strings.Contains(r.URL.Path, "/AVTransport/") {
+							cleaned = append(cleaned, sid)
+						}
+						return watchResponse(http.StatusOK, "", ""), nil
+					case strings.Contains(r.URL.Path, "/RenderingControl/"):
+						return watchResponse(http.StatusOK, "uuid:rc", "Second-infinite"), nil
+					case sid == "uuid:old":
+						if networkError {
+							return nil, errors.New("speaker offline")
+						}
+						return watchResponse(http.StatusPreconditionFailed, "", ""), nil
+					case time.Now().Equal(start):
+						return watchResponse(http.StatusOK, "uuid:old", "Second-2"), nil
+					}
 
-	oldNew := newSonosClient
-	t.Cleanup(func() { newSonosClient = oldNew })
-	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{IP: u.Hostname(), Port: port, HTTP: srv.Client()}
+					attempts = append(attempts, time.Since(start))
+					if len(attempts) < 8 {
+						return nil, errors.New("speaker offline")
+					}
+					w := httptest.NewRecorder()
+					notify := httptest.NewRequest("NOTIFY", "/notify", strings.NewReader("<propertyset/>"))
+					notify.Header.Set("SID", "uuid:new")
+					subs.notify(w, notify)
+					return watchResponse(http.StatusOK, "uuid:new", "Second-infinite"), nil
+				})
+				if err := subs.start(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(3 * time.Minute)
+				synctest.Wait()
+				subs.close()
+				want := []time.Duration{
+					time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second,
+					16 * time.Second, 32 * time.Second, 62 * time.Second, 92 * time.Second,
+				}
+				if !slices.Equal(attempts, want) {
+					t.Errorf("fresh subscription attempts at %v, want %v", attempts, want)
+				}
+				if len(subs.events) != 1 {
+					t.Fatalf("events = %d, want one", len(subs.events))
+				}
+				if ev := <-subs.events; ev.Service != "avtransport" || ev.SID != "uuid:new" {
+					t.Errorf("unexpected recovered event: %+v", ev)
+				}
+				if len(subs.messages) != 2 {
+					t.Fatalf("status messages = %d, want two", len(subs.messages))
+				}
+				if got := <-subs.messages; !strings.Contains(got, "avtransport subscription interrupted") {
+					t.Errorf("unexpected interruption: %q", got)
+				}
+				if got := <-subs.messages; got != "watch: avtransport subscription recovered" {
+					t.Errorf("unexpected recovery: %q", got)
+				}
+				if !slices.Equal(cleaned, []string{"uuid:old", "uuid:new"}) {
+					t.Errorf("cleanup SIDs = %v, want the replaced lease and then the live one", cleaned)
+				}
+				stale := httptest.NewRequest("NOTIFY", "/notify", strings.NewReader("<propertyset/>"))
+				stale.Header.Set("SID", "uuid:old")
+				subs.notify(httptest.NewRecorder(), stale)
+				if len(subs.events) != 0 {
+					t.Errorf("event from the replaced lease was delivered twice")
+				}
+			})
+		})
 	}
+}
 
-	flags := &rootFlags{IP: u.Hostname(), Timeout: 2 * time.Second, Format: formatPlain}
-	cmd := newWatchCmd(flags)
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	cmd.SetArgs([]string{"--duration", "200ms"})
-
-	var out syncBuffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	errCh := make(chan error, 1)
-	go func() { errCh <- cmd.ExecuteContext(context.Background()) }()
-
-	var callbackURL string
-	select {
-	case callbackURL = <-callbackCh:
-	case <-time.After(1 * time.Second):
-		t.Fatalf("timed out waiting for callback")
-	}
-
-	// Send malformed XML body to trigger parse_error.
-	req, _ := http.NewRequest("NOTIFY", callbackURL, strings.NewReader("<e:propertyset"))
-	req.Header.Set("SID", "uuid:avt")
-	req.Header.Set("SEQ", "1")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("notify: %v", err)
-	}
-	_, _ = io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-
-	select {
-	case err := <-errCh:
-		if err != nil {
-			t.Fatalf("watch: %v", err)
+func TestWatchUnsubscribesConcurrentlyWithDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		type request struct {
+			sid string
+			at  time.Time
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("watch did not exit")
-	}
+		started := make(chan request, 2)
+		subs := watchSubscriptionsForTest(func(r *http.Request) (*http.Response, error) {
+			if r.Method == "UNSUBSCRIBE" {
+				started <- request{r.Header.Get("SID"), time.Now()}
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			return watchResponse(http.StatusOK, r.URL.Path, "Second-infinite"), nil
+		})
+		if err := subs.start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		subs.close()
+		if elapsed := time.Since(start); elapsed != 2*time.Second {
+			t.Fatalf("cleanup took %v, want 2s", elapsed)
+		}
+		if len(started) != 2 {
+			t.Fatalf("unsubscribe requests = %d, want two", len(started))
+		}
+		first, second := <-started, <-started
+		if first.sid == second.sid || !first.at.Equal(start) || !second.at.Equal(start) {
+			t.Fatalf("unsubscribe requests did not start together: %+v %+v", first, second)
+		}
+	})
+}
 
-	got := out.String()
-	if !strings.Contains(got, "[avtransport]") || !strings.Contains(got, "parse_error=") {
-		t.Fatalf("unexpected output: %q", got)
-	}
+func watchSubscriptionsForTest(transport roundTripperFunc) *watchSubscriptions {
+	c := &sonos.Client{IP: "127.0.0.1", HTTP: &http.Client{Transport: transport}}
+	return newWatchSubscriptions(c, "http://127.0.0.1/notify")
 }

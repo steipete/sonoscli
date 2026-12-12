@@ -17,7 +17,7 @@
   - Optional Spotify Web API search (client credentials) if you want it.
 - **YouTube handoff**: resolve a YouTube URL with `yt-dlp` and hand the direct audio stream to Sonos.
 - **Smart URL streaming**: `play-url` runs a short-lived local MP3 proxy for YouTube, YouTube Music playlists, podcasts, radio streams, SoundCloud-style pages, and other URLs.
-- **Live events**: `watch` subscribes to AVTransport + RenderingControl and prints changes.
+- **Live events**: `watch` streams track details and AVTransport and RenderingControl changes, renewing subscriptions and reconnecting after interruptions.
 - **Scriptable output**: `--format plain|json|tsv` plus `--debug` tracing.
 
 This is not an official Sonos project.

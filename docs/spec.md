@@ -86,8 +86,8 @@ Key services/actions:
 ### Watch (events)
 
 - `sonos watch --name "<Room>" [--duration 30s]`
-  - Subscribes to `AVTransport` and `RenderingControl` UPnP events and prints changes as they arrive.
-  - `--format json` prints one JSON object per line (stream-friendly).
+  - Streams `AVTransport` and `RenderingControl` UPnP events and renews subscriptions or reconnects after interruptions.
+  - Plain output summarizes track metadata. `--format json` prints one object per event with `nowPlaying` when track metadata is available. `--format tsv` prints one row per changed variable.
 
 ### Volume / mute
 

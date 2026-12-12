@@ -56,6 +56,9 @@ func (r Resolver) Resolve(ctx context.Context, rawURL string, mode string) (Sour
 		Provider: provider,
 		UseYTDLP: true,
 		InfoJSON: raw.InfoJSON,
+		FormatID: raw.FormatID,
+		Ext:      raw.Ext,
+		ACodec:   raw.ACodec,
 	}, nil
 }
 

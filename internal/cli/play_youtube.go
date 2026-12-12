@@ -5,20 +5,17 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/steipete/sonoscli/internal/sonos"
+	"github.com/steipete/sonoscli/internal/streamproxy"
 	"github.com/steipete/sonoscli/internal/ytdlp"
 )
 
 func newPlayYouTubeCmd(flags *rootFlags) *cobra.Command {
-	var ytDLPPath string
-	var mediaFormat string
-	var title string
-	var radio bool
+	opts := singleStreamOptions{resolverMode: "yt-dlp", bitrate: streamproxy.DefaultBitrate}
 
 	cmd := &cobra.Command{
 		Use:          "youtube <url>",
-		Short:        "Play a YouTube URL via yt-dlp",
-		Long:         "Resolves a YouTube URL to a temporary audio stream with yt-dlp, sets it as the current Sonos transport URI, and starts playback.",
+		Short:        "Play a YouTube video through the local stream proxy",
+		Long:         "A shortcut for play-url that plays one YouTube video using yt-dlp and ffmpeg.",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -31,55 +28,23 @@ func newPlayYouTubeCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("youtube url is required")
 			}
 
-			stream, err := (ytdlp.Runner{Path: ytDLPPath, Format: mediaFormat}).Resolve(cmd.Context(), sourceURL)
-			if err != nil {
-				return err
-			}
-
-			c, err := newSourceClient(cmd.Context(), flags)
-			if err != nil {
-				return err
-			}
-
-			displayTitle := strings.TrimSpace(title)
-			if displayTitle == "" {
-				displayTitle = strings.TrimSpace(stream.Title)
-			}
-
-			uri := stream.URL
-			meta := ""
-			if radio {
-				if displayTitle == "" {
-					displayTitle = sourceURL
-				}
-				uri = sonos.ForceRadioURI(uri)
-				meta = sonos.BuildRadioMeta(displayTitle)
-			} else if displayTitle != "" {
-				meta = sonos.BuildRadioMeta(displayTitle)
-			}
-
-			if err := c.SetAVTransportURI(cmd.Context(), uri, meta); err != nil {
-				return err
-			}
-			if err := c.Play(cmd.Context()); err != nil {
-				return err
-			}
-
-			return writeOK(cmd, flags, "play-youtube", map[string]any{
-				"title":     displayTitle,
-				"uri":       uri,
-				"sourceUrl": sourceURL,
-				"formatId":  stream.FormatID,
-				"ext":       stream.Ext,
-				"acodec":    stream.ACodec,
-				"radio":     radio,
-			})
+			return runSingleStream(cmd, flags, sourceURL, "play-youtube", opts)
 		},
 	}
 
-	cmd.Flags().StringVar(&ytDLPPath, "yt-dlp", ytdlp.DefaultPath, "Path to yt-dlp")
-	cmd.Flags().StringVar(&mediaFormat, "media-format", ytdlp.DefaultFormat, "yt-dlp media format selector")
-	cmd.Flags().StringVar(&title, "title", "", "Optional display title (defaults to the YouTube title)")
-	cmd.Flags().BoolVar(&radio, "radio", false, "Force radio-style playback for the resolved stream")
+	cmd.Flags().StringVar(&opts.ytDLPPath, "yt-dlp", ytdlp.DefaultPath, "Path to yt-dlp")
+	cmd.Flags().StringVar(&opts.ffmpegPath, "ffmpeg", streamproxy.DefaultFFmpegPath, "Path to ffmpeg")
+	cmd.Flags().StringVar(&opts.mediaFormat, "media-format", ytdlp.DefaultFormat, "yt-dlp media format selector")
+	cmd.Flags().StringVar(&opts.title, "title", "", "Optional display title (defaults to the YouTube title)")
+	cmd.Flags().Bool("radio", false, "Play in radio mode")
+	_ = cmd.Flags().MarkDeprecated("radio", "the local proxy already plays as a radio stream")
+	// Cobra's default flag writer forwards deprecation warnings to stdout.
+	cmd.Flags().SetOutput(commandErrorWriter{cmd})
 	return cmd
+}
+
+type commandErrorWriter struct{ cmd *cobra.Command }
+
+func (w commandErrorWriter) Write(p []byte) (int, error) {
+	return w.cmd.ErrOrStderr().Write(p)
 }

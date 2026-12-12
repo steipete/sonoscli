@@ -242,15 +242,13 @@ func waitForStreamPlayback(ctx context.Context, getTransportInfo func(context.Co
 		if pollCtx.Err() != nil {
 			return state, fmt.Errorf("the source delivered no audio in time (speaker state %q, daemon log: %s)", state, daemon.LogPath)
 		}
-		if err != nil {
-			return state, nil //nolint:nilerr // The stream was accepted; an unreadable state proves nothing.
-		}
 
-		// A speaker that plays the silent lead-in also reports PLAYING.
+		// A speaker that plays the silent lead-in also reports PLAYING, so ask the proxy.
+		// It can also settle the matter when the speaker's state could not be read.
 		state = info.State
 		wasStopped := stopped
 		stopped = state == "STOPPED" || state == "NO_MEDIA_PRESENT"
-		if state == "PLAYING" || stopped && wasStopped {
+		if state == "PLAYING" || err != nil || stopped && wasStopped {
 			switch health := daemon.health(pollCtx); {
 			case health == streamproxy.HealthComplete, !stopped && health == streamproxy.HealthPlaying:
 				return state, ctx.Err()

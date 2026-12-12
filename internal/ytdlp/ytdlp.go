@@ -53,15 +53,19 @@ func (r Runner) Resolve(ctx context.Context, rawURL string) (Stream, error) {
 	return stream, nil
 }
 
+// Download returns a command that writes the media to stdout. Canceling ctx also
+// ends the ffmpeg process yt-dlp starts for some live streams.
 func (r Runner) Download(ctx context.Context, rawURL, infoPath string) *exec.Cmd {
 	args := []string{"--quiet", "-o", "-"}
 	if r.FFmpegPath != "" {
 		args = append(args, "--ffmpeg-location", r.FFmpegPath)
 	}
 	if infoPath != "" {
-		return r.mediaCommand(ctx, "", append(args, "--load-info-json", infoPath)...)
+		rawURL, args = "", append(args, "--load-info-json", infoPath)
 	}
-	return r.mediaCommand(ctx, rawURL, args...)
+	cmd := r.mediaCommand(ctx, rawURL, args...)
+	cancelProcessGroup(cmd)
+	return cmd
 }
 
 func (r Runner) mediaCommand(ctx context.Context, rawURL string, args ...string) *exec.Cmd {

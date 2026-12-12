@@ -87,6 +87,7 @@ func TestDiscoverFiltersInvisibleOnlyTopology(t *testing.T) {
 	stubTopologyDiscovery(t, respondFrom(orphan.IP), func(context.Context, string, time.Duration) (Topology, error) {
 		return testTopology(orphan), nil
 	})
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) { return "", errNoSubnetSpeaker }
 
 	devices, err := Discover(t.Context(), DiscoverOptions{})
 	if err != nil || devices == nil || len(devices) != 0 {

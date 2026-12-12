@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"strings"
 )
 
 // ParseEvent decodes a UPnP event propertyset payload into a flat map.
-// If a LastChange property is present, it is decoded and flattened.
+// It returns any variables decoded before a parse error.
 func ParseEvent(payload []byte) (map[string]string, error) {
 	out := map[string]string{}
 
@@ -21,7 +22,7 @@ func ParseEvent(payload []byte) (map[string]string, error) {
 			if errors.Is(err, io.EOF) {
 				return out, nil
 			}
-			return nil, err
+			return out, err
 		}
 		start, ok := tok.(xml.StartElement)
 		if !ok {
@@ -30,27 +31,45 @@ func ParseEvent(payload []byte) (map[string]string, error) {
 		if strings.EqualFold(start.Name.Local, "LastChange") {
 			var raw string
 			if err := dec.DecodeElement(&raw, &start); err != nil {
-				return nil, err
+				return out, err
 			}
-			inner := html.UnescapeString(strings.TrimSpace(raw))
-			for k, v := range parseLastChange(inner) {
-				out[k] = v
+			inner := strings.TrimSpace(raw)
+			// DecodeElement already removed the propertyset's XML escaping.
+			if strings.HasPrefix(inner, "&lt;") {
+				inner = html.UnescapeString(inner)
+			}
+			if err := parseLastChange(inner, out); err != nil {
+				return out, fmt.Errorf("LastChange: %w", err)
 			}
 		}
 	}
 }
 
-func parseLastChange(innerXML string) map[string]string {
-	out := map[string]string{}
+func parseLastChange(innerXML string, out map[string]string) error {
 	dec := xml.NewDecoder(strings.NewReader(innerXML))
 	var inInstance bool
+	var depth int
+	var seenRoot bool
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return out
+			if errors.Is(err, io.EOF) {
+				if !seenRoot {
+					return errors.New("missing root element")
+				}
+				return nil
+			}
+			return err
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if depth == 0 {
+				if seenRoot {
+					return errors.New("multiple root elements")
+				}
+				seenRoot = true
+			}
+			depth++
 			if t.Name.Local == "InstanceID" || t.Name.Local == "QueueID" {
 				inInstance = true
 				continue
@@ -77,8 +96,13 @@ func parseLastChange(innerXML string) map[string]string {
 			}
 			out[key] = val
 		case xml.EndElement:
+			depth--
 			if t.Name.Local == "InstanceID" || t.Name.Local == "QueueID" {
 				inInstance = false
+			}
+		case xml.CharData:
+			if depth == 0 && len(bytes.TrimSpace(t)) > 0 {
+				return errors.New("text outside root element")
 			}
 		}
 	}

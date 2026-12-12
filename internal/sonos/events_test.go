@@ -91,3 +91,22 @@ func TestSubscribeRenewUnsubscribe(t *testing.T) {
 		t.Fatalf("Unsubscribe(rc): %v", err)
 	}
 }
+
+func TestSubscriptionWithoutGrantedTimeout(t *testing.T) {
+	const requested = 30 * time.Minute
+	c := &Client{IP: "127.0.0.1", HTTP: &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Sid": []string{"uuid:sub"}},
+			Body:       http.NoBody,
+		}, nil
+	})}}
+	sub, err := c.SubscribeAVTransport(t.Context(), "http://127.0.0.1:12345/notify", requested)
+	if err != nil || sub.Timeout != requested {
+		t.Fatalf("SubscribeAVTransport = %+v, %v; want requested lease", sub, err)
+	}
+	sub, err = c.Renew(t.Context(), sub, requested)
+	if err != nil || sub.Timeout != requested {
+		t.Fatalf("Renew = %+v, %v; want requested lease", sub, err)
+	}
+}

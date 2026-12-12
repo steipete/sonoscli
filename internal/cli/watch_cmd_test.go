@@ -1,37 +1,20 @@
 package cli
 
 import (
+	"bytes"
 	"context"
-	"io"
+	"encoding/json"
+	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"strconv"
+	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type syncBuffer struct {
-	mu sync.Mutex
-	b  []byte
-}
-
-func (w *syncBuffer) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.b = append(w.b, p...)
-	return len(p), nil
-}
-
-func (w *syncBuffer) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return string(w.b)
-}
+const watchTrackURI = "x-sonos-spotify:spotify:track:abc?sid=9&flags=0&sn=4"
 
 func TestWatchCmdValidatesTarget(t *testing.T) {
 	flags := &rootFlags{Timeout: 100 * time.Millisecond, Format: formatPlain}
@@ -46,130 +29,153 @@ func TestWatchCmdValidatesTarget(t *testing.T) {
 	}
 }
 
-func TestWatchCmdEmitsJSONEvent(t *testing.T) {
-	// Fake Sonos speaker that accepts SUBSCRIBE and records callback URL.
-	callbackCh := make(chan string, 1)
-	responseReceived := make(chan struct{})
-	notifyDone := make(chan struct{})
-	releaseSubscribe := sync.OnceFunc(func() { close(notifyDone) })
-	defer releaseSubscribe()
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/ZoneGroupTopology/Control":
-			// Make topology resolution fail so coordinatorClient falls back to provided IP.
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		case r.Method == "SUBSCRIBE" && r.URL.Path == "/MediaRenderer/AVTransport/Event":
-			cb := strings.TrimSpace(r.Header.Get("CALLBACK"))
-			cb = strings.TrimPrefix(cb, "<")
-			cb = strings.TrimSuffix(cb, ">")
-			w.Header().Set("SID", "uuid:avt")
-			w.Header().Set("TIMEOUT", "Second-1800")
-			w.WriteHeader(http.StatusOK)
-			select {
-			case callbackCh <- cb:
-			default:
+func TestWatchCmdTrackOutput(t *testing.T) {
+	payload, err := os.ReadFile("../sonos/testdata/last_change_track.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{formatJSON, formatPlain, formatTSV} {
+		t.Run(format, func(t *testing.T) {
+			got := runWatchNotify(t, format, string(payload), "transport_state")
+			switch format {
+			case formatJSON:
+				var ev watchEvent
+				if err := json.Unmarshal([]byte(got), &ev); err != nil {
+					t.Fatal(err)
+				}
+				want := sonos.DIDLItem{ID: "-1", Title: "I'm Testing", Artist: "Example Artist", Album: "Example Album", URI: "x-sonos-spotify:spotify:track:abc?sid=9&flags=0"}
+				if ev.Time.IsZero() || ev.SID != "uuid:avt" || ev.Seq != "1" || ev.Service != "avtransport" ||
+					ev.Vars["current_track_uri"] != watchTrackURI || ev.Vars["current_track_duration"] != "0:05:09" ||
+					!strings.HasPrefix(ev.Vars["current_track_meta_data"], "<DIDL-Lite ") || ev.Vars["parse_error"] != "" ||
+					ev.Vars["sleep_timer_generation"] != "0" || ev.NowPlaying == nil || *ev.NowPlaying != want {
+					t.Fatalf("unexpected JSON output: %s", got)
+				}
+			case formatPlain:
+				if !strings.Contains(got, "[avtransport]") || !strings.Contains(got, "current_track_meta_data=I'm Testing / Example Artist / Example Album") ||
+					!strings.Contains(got, "current_track_uri="+watchTrackURI) || strings.Contains(got, "<DIDL-Lite") {
+					t.Fatalf("unexpected plain output: %s", got)
+				}
+			case formatTSV:
+				vars := watchTSVVars(t, got)
+				if vars["current_track_uri"] != watchTrackURI || vars["current_track_duration"] != "0:05:09" ||
+					!strings.HasPrefix(vars["current_track_meta_data"], "<DIDL-Lite ") ||
+					!strings.Contains(vars["current_track_meta_data"], "I&apos;m Testing") || vars["sleep_timer_generation"] != "0" {
+					t.Fatalf("unexpected TSV output: %s", got)
+				}
 			}
-			return
-		case r.Method == "SUBSCRIBE" && r.URL.Path == "/MediaRenderer/RenderingControl/Event":
-			w.Header().Set("SID", "uuid:rc")
-			w.Header().Set("TIMEOUT", "Second-1800")
-			w.WriteHeader(http.StatusOK)
-			return
-		case r.Method == "UNSUBSCRIBE":
-			w.WriteHeader(http.StatusOK)
-			return
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-	})
+		})
+	}
+}
 
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-	u, _ := url.Parse(srv.URL)
-	port, _ := strconv.Atoi(u.Port())
+func TestWatchCmdPartialEvent(t *testing.T) {
+	payload := `<propertyset><property><LastChange>&lt;Event&gt;&lt;InstanceID&gt;&lt;TransportState val="PLAYING"/&gt;</LastChange></property></propertyset>`
+	got := runWatchNotify(t, formatPlain, payload, "transport_state")
+	if !strings.Contains(got, "[avtransport]") || !strings.Contains(got, "parse_error=") || !strings.Contains(got, "transport_state=PLAYING") {
+		t.Fatalf("unexpected plain output: %s", got)
+	}
+}
+
+func TestWatchCmdTSVFlattensValues(t *testing.T) {
+	payload := `<propertyset><property><LastChange>&lt;Event&gt;&lt;InstanceID&gt;&lt;Track val="one&amp;#9;two&amp;#10;three&amp;#13;four"/&gt;&lt;/InstanceID&gt;&lt;/Event&gt;</LastChange></property></propertyset>`
+	got := runWatchNotify(t, formatTSV, payload, "\ttrack\t")
+	if vars := watchTSVVars(t, got); vars["track"] != "one two three four" {
+		t.Fatalf("unexpected TSV output: %q", got)
+	}
+}
+
+func watchTSVVars(t *testing.T, output string) map[string]string {
+	t.Helper()
+	vars := make(map[string]string)
+	for line := range strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 5 || fields[1] != "avtransport" || fields[2] != "uuid:avt" {
+			t.Fatalf("unexpected TSV line: %q", line)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, fields[0]); err != nil {
+			t.Fatal(err)
+		}
+		vars[fields[3]] = fields[4]
+	}
+	return vars
+}
+
+type watchOutput struct {
+	buf    bytes.Buffer
+	match  string
+	cancel context.CancelFunc
+}
+
+func (w *watchOutput) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	if bytes.Contains(p, []byte(w.match)) {
+		w.cancel()
+	}
+	return n, err
+}
+
+func runWatchNotify(t *testing.T, format, payload, match string) string {
+	t.Helper()
 
 	oldNew := newSonosClient
 	t.Cleanup(func() { newSonosClient = oldNew })
 	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{
-			IP:   u.Hostname(),
-			Port: port,
-			HTTP: &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-				resp, err := srv.Client().Transport.RoundTrip(r)
-				if err == nil && r.Method == "SUBSCRIBE" && r.URL.Path == "/MediaRenderer/AVTransport/Event" {
-					// UPnP delivers the response first; application SID registration can still lag.
-					close(responseReceived)
-					<-notifyDone
+		return &sonos.Client{IP: ip, HTTP: &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.Method {
+			case http.MethodPost:
+				return watchResponse(http.StatusBadRequest, "", ""), nil
+			case "SUBSCRIBE":
+				if strings.Contains(r.URL.Path, "/AVTransport/") {
+					// Deliver the initial NOTIFY before the command can register the SID.
+					callback := strings.Trim(r.Header.Get("CALLBACK"), "<>")
+					req, err := http.NewRequestWithContext(r.Context(), "NOTIFY", callback, strings.NewReader(payload))
+					if err != nil {
+						return nil, err
+					}
+					req.Header.Set("SID", "uuid:avt")
+					req.Header.Set("SEQ", "1")
+					resp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						return nil, err
+					}
+					_ = resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						return nil, fmt.Errorf("notify returned %s", resp.Status)
+					}
+					return watchResponse(http.StatusOK, "uuid:avt", "Second-1800"), nil
 				}
-				return resp, err
-			})},
-		}
+				return watchResponse(http.StatusOK, "uuid:rc", "Second-1800"), nil
+			case "UNSUBSCRIBE":
+				return watchResponse(http.StatusOK, "", ""), nil
+			default:
+				return nil, fmt.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			}
+		})}}
 	}
 
-	flags := &rootFlags{IP: u.Hostname(), Timeout: 2 * time.Second, Format: formatJSON}
-	cmd := newWatchCmd(flags)
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	cmd.SetArgs([]string{"--duration", "200ms"})
-
-	var out syncBuffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	errCh := make(chan error, 1)
-	go func() { errCh <- cmd.ExecuteContext(context.Background()) }()
-
-	var callbackURL string
-	select {
-	case callbackURL = <-callbackCh:
-	case <-time.After(1 * time.Second):
-		t.Fatalf("timed out waiting for subscribe callback")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	out := &watchOutput{match: match, cancel: cancel}
+	cmd := newWatchCmd(&rootFlags{IP: "127.0.0.1", Timeout: time.Second, Format: format})
+	cmd.SetArgs([]string{})
+	cmd.SetOut(out)
+	cmd.SetErr(newDiscardWriter())
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		t.Fatal(err)
 	}
-	select {
-	case <-responseReceived:
-	case <-time.After(1 * time.Second):
-		t.Fatalf("timed out waiting for subscription response")
+	if !strings.Contains(out.buf.String(), match) {
+		t.Fatalf("watch exited before emitting an event: %q", out.buf.String())
 	}
+	return out.buf.String()
+}
 
-	// Emit a NOTIFY event to the callback server.
-	ev := `<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property>` +
-		`<LastChange>` +
-		`&lt;Event xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/AVT/&quot;&gt;` +
-		`&lt;InstanceID val=&quot;0&quot;&gt;` +
-		`&lt;TransportState val=&quot;PLAYING&quot;/&gt;` +
-		`&lt;/InstanceID&gt;` +
-		`&lt;/Event&gt;` +
-		`</LastChange>` +
-		`</e:property></e:propertyset>`
-
-	req, _ := http.NewRequest("NOTIFY", callbackURL, strings.NewReader(ev))
-	req.Header.Set("SID", "uuid:avt")
-	req.Header.Set("SEQ", "1")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("notify: %v", err)
+func watchResponse(code int, sid, timeout string) *http.Response {
+	resp := &http.Response{
+		Status:     fmt.Sprintf("%d %s", code, http.StatusText(code)),
+		StatusCode: code,
+		Header:     make(http.Header),
+		Body:       http.NoBody,
 	}
-	_, _ = io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	releaseSubscribe()
-
-	select {
-	case err := <-errCh:
-		if err != nil {
-			t.Fatalf("watch: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("watch did not exit")
-	}
-
-	got := out.String()
-	if !strings.Contains(got, "\"service\"") || !strings.Contains(got, "avtransport") {
-		t.Fatalf("missing service in output: %q", got)
-	}
-	if !strings.Contains(got, "\"transport_state\"") || !strings.Contains(got, "PLAYING") {
-		t.Fatalf("missing vars in output: %q", got)
-	}
+	resp.Header.Set("SID", sid)
+	resp.Header.Set("TIMEOUT", timeout)
+	return resp
 }

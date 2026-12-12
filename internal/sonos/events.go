@@ -3,6 +3,7 @@ package sonos
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,19 +17,22 @@ type Subscription struct {
 }
 
 func parseSecondTimeout(h string) (time.Duration, bool) {
-	if h == "" {
-		return 0, false
-	}
-	if strings.EqualFold(h, "infinite") {
+	h = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(h)), "second-")
+	if h == "infinite" {
 		return 0, true
 	}
-	h = strings.TrimSpace(h)
-	h = strings.TrimPrefix(strings.ToLower(h), "second-")
-	secs, err := strconv.Atoi(h)
-	if err != nil {
+	secs, err := strconv.ParseInt(h, 10, 64)
+	if err != nil || secs <= 0 || secs > math.MaxInt64/int64(time.Second) {
 		return 0, false
 	}
 	return time.Duration(secs) * time.Second, true
+}
+
+func grantedTimeout(resp *http.Response, requested time.Duration) time.Duration {
+	if timeout, ok := parseSecondTimeout(resp.Header.Get("TIMEOUT")); ok {
+		return timeout
+	}
+	return requested
 }
 
 func (c *Client) Subscribe(ctx context.Context, eventPath string, callbackURL string, requestedTimeout time.Duration) (Subscription, error) {
@@ -59,11 +63,9 @@ func (c *Client) Subscribe(ctx context.Context, eventPath string, callbackURL st
 		return Subscription{}, fmt.Errorf("subscribe response missing SID header")
 	}
 
-	to, _ := parseSecondTimeout(resp.Header.Get("TIMEOUT"))
-
 	return Subscription{
 		SID:     sid,
-		Timeout: to,
+		Timeout: grantedTimeout(resp, requestedTimeout),
 		URL:     c.baseURL() + eventPath,
 	}, nil
 }
@@ -87,8 +89,7 @@ func (c *Client) Renew(ctx context.Context, sub Subscription, requestedTimeout t
 		return Subscription{}, fmt.Errorf("renew failed: %s", resp.Status)
 	}
 
-	to, _ := parseSecondTimeout(resp.Header.Get("TIMEOUT"))
-	sub.Timeout = to
+	sub.Timeout = grantedTimeout(resp, requestedTimeout)
 	return sub, nil
 }
 

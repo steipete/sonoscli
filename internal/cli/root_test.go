@@ -1,6 +1,10 @@
 package cli
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,5 +67,27 @@ func TestRootCmdAppliesConfigDefaultTimeout(t *testing.T) {
 	}
 	if flags.Timeout != 10*time.Second {
 		t.Fatalf("flags.Timeout mismatch: %s", flags.Timeout)
+	}
+}
+
+func TestExecuteReportsUnreadableConfig(t *testing.T) {
+	origLoad, origStderr := loadAppConfig, os.Stderr
+	t.Cleanup(func() { loadAppConfig, os.Stderr = origLoad, origStderr })
+	loadAppConfig = func() (appconfig.Config, error) {
+		return appconfig.Config{}, errors.New(`parse "/home/me/config.json": unexpected end of JSON input`)
+	}
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stderr.Close() }()
+	os.Stderr = stderr
+
+	if err := Execute(); err == nil {
+		t.Fatal("expected an error")
+	}
+	printed, err := os.ReadFile(stderr.Name())
+	if err != nil || !strings.Contains(string(printed), "/home/me/config.json") {
+		t.Fatalf("stderr = %q, %v, want the broken file named", printed, err)
 	}
 }

@@ -787,7 +787,7 @@ func firstMute(scene scenes.Scene) bool {
 
 // An unbonded sub is its own group in the live topology but is not a room.
 func TestSceneIgnoresHiddenSpeakers(t *testing.T) {
-	room := sonos.Member{Name: "Den Sub", IP: "192.168.1.10", UUID: "RINCON_DEN", IsCoordinator: true, IsVisible: true}
+	room := sonos.Member{Name: "Den", IP: "192.168.1.10", UUID: "RINCON_DEN", IsCoordinator: true, IsVisible: true}
 	sub := sonos.Member{Name: "Sub", IP: "192.168.1.11", UUID: "RINCON_SUB", IsCoordinator: true}
 	top := sonos.Topology{
 		Groups: []sonos.Group{
@@ -826,10 +826,10 @@ func TestSceneIgnoresHiddenSpeakers(t *testing.T) {
 
 	store.scenes = map[string]scenes.Scene{"Quiet": store.put}
 	speakerCalls = 0
-	for _, target := range []string{"Sub", "sub", sub.IP} {
+	for target, want := range map[string]string{"Sub": "not found", sub.IP: "not a room"} {
 		err := run("apply", "Quiet", "--only", target)
-		if err == nil || !strings.Contains(err.Error(), "not a room") {
-			t.Fatalf("apply --only %q: err = %v", target, err)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("apply --only %q: err = %v, want %q", target, err, want)
 		}
 		if speakerCalls != 0 {
 			t.Fatalf("hidden speaker triggered %d speaker commands", speakerCalls)

@@ -477,3 +477,28 @@ func TestGroupStatusOmitsInvisibleOnlyGroupsAndEmitsMemberArrays(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupBreakupWaitsForTheMajorityView(t *testing.T) {
+	den := sonos.Member{Name: "Den", IP: "192.0.2.10", UUID: "RINCON_DEN", IsVisible: true, IsCoordinator: true}
+	for _, action := range []string{"solo", "dissolve"} {
+		t.Run(action, func(t *testing.T) {
+			stubCLITopology(t, sonos.Topology{})
+			discoverTopology = func(_ context.Context, opts sonos.TopologyOptions) (sonos.Topology, error) {
+				if opts.Match != nil {
+					t.Error("accepts the first answer instead of the view most speakers share")
+				}
+				return sonos.Topology{Groups: []sonos.Group{{Coordinator: den, Members: []sonos.Member{den}}}}, nil
+			}
+			origClient := newGroupingClient
+			t.Cleanup(func() { newGroupingClient = origClient })
+			newGroupingClient = func(string, time.Duration) groupingClient { return &fakeGroupingClient{} }
+
+			cmd := newGroupCmd(&rootFlags{Name: "Den", Timeout: time.Second})
+			cmd.SetOut(newDiscardWriter())
+			cmd.SetArgs([]string{action})
+			if err := cmd.ExecuteContext(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

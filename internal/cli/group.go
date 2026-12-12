@@ -206,7 +206,8 @@ func newGroupSoloCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			top, err := getTopology(cmd.Context(), flags, flags.Name)
+			// Breaking up a group on a stale view would hit the wrong rooms, so wait for the vote.
+			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
@@ -360,7 +361,8 @@ func newGroupDissolveCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			top, err := getTopology(cmd.Context(), flags, flags.Name)
+			// Breaking up a group on a stale view would hit the wrong rooms, so wait for the vote.
+			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}

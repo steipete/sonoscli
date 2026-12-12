@@ -43,7 +43,7 @@ func preflightFFmpeg(ctx context.Context, path string) (string, error) {
 	return resolved, nil
 }
 
-func (s *Server) ffmpegCommand(ctx context.Context, streamURL string, input io.Reader, audioOnly bool) *exec.Cmd {
+func (s *Server) ffmpegCommand(ctx context.Context, streamURL string, input io.Reader) *exec.Cmd {
 	args := []string{
 		"-hide_banner",
 		"-loglevel", "error",
@@ -61,12 +61,11 @@ func (s *Server) ffmpegCommand(ctx context.Context, streamURL string, input io.R
 		"-codec:a", "libmp3lame",
 		"-b:a", s.cfg.Bitrate,
 		"-f", "mp3",
-	)
-	if audioOnly {
 		// A metadata header alone would look like audio to the retry check.
-		args = append(args, "-id3v2_version", "0", "-write_xing", "0")
-	}
-	cmd := exec.CommandContext(ctx, strings.TrimSpace(s.cfg.FFmpegPath), append(args, "pipe:1")...) //nolint:gosec // ffmpeg path is validated before serving.
+		"-id3v2_version", "0", "-write_xing", "0",
+		"pipe:1",
+	)
+	cmd := exec.CommandContext(ctx, strings.TrimSpace(s.cfg.FFmpegPath), args...) //nolint:gosec // ffmpeg path is validated before serving.
 	cmd.Stdin = input
 	return cmd
 }

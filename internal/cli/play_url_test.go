@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -169,7 +170,7 @@ func TestPlayURLConfirmsSingleStreamPlayback(t *testing.T) {
 					return streamDaemonInfo{
 						LogPath:  logPath,
 						stop:     func() { stops++ },
-						finished: func() bool { return tc.finished },
+						finished: func(context.Context) bool { return tc.finished },
 					}, nil
 				}
 
@@ -257,6 +258,9 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, "complete")
+		}
 	}))
 	t.Cleanup(health.Close)
 
@@ -300,10 +304,6 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 			var cfg streamproxy.ServerConfig
 			if err := jsonfile.Read(path, &cfg); err != nil {
 				t.Errorf("read daemon config: %v", err)
-			} else if cfg.PlaybackDir == "" {
-				t.Error("launch missing a private playback directory")
-			} else if err := os.WriteFile(filepath.Join(cfg.PlaybackDir, "fake-info.json"), []byte("{}"), 0o600); err != nil {
-				t.Errorf("write fake extraction file: %v", err)
 			}
 			seenSources[cfg.Source.URL] = true
 		case <-ctx.Done():
@@ -316,6 +316,9 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 		if result.err != nil {
 			t.Errorf("launch daemon: %v", result.err)
 		} else {
+			if !result.daemon.finished(ctx) {
+				t.Error("daemon did not report completion through its token-protected health endpoint")
+			}
 			stopping := time.Now()
 			result.daemon.stop() // returns once the process is gone
 			if elapsed := time.Since(stopping); elapsed > 2*time.Second {
@@ -340,6 +343,32 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 		t.Fatalf("launch error = %v, want child exit error", err)
 	}
 	assertOnlyStreamDaemonLog(t, dir)
+}
+
+func TestStreamProxyFinishedRejectsIncompleteOrInvalidResponses(t *testing.T) {
+	t.Parallel()
+
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/serving":
+			_, _ = io.WriteString(w, "serving")
+		case "/redirect":
+			http.Redirect(w, r, "/complete", http.StatusTemporaryRedirect)
+		case "/bad-status":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, "complete")
+		case "/extra":
+			_, _ = io.WriteString(w, "complete extra")
+		default:
+			_, _ = io.WriteString(w, "complete")
+		}
+	}))
+	t.Cleanup(health.Close)
+	for _, path := range []string{"/serving", "/redirect", "/bad-status", "/extra"} {
+		if streamProxyFinished(t.Context(), health.URL+path) {
+			t.Errorf("unexpected completion for %s", path)
+		}
+	}
 }
 
 func assertOnlyStreamDaemonLog(t *testing.T, dir string) {

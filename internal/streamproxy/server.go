@@ -25,8 +25,6 @@ type Server struct {
 	streams    sync.WaitGroup
 	lastActive time.Time
 	completed  map[string]bool
-	done       chan struct{}
-	once       sync.Once
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -35,7 +33,6 @@ func NewServer(cfg ServerConfig) *Server {
 		cfg:        cfg,
 		lastActive: time.Now(),
 		completed:  make(map[string]bool),
-		done:       make(chan struct{}),
 	}
 }
 
@@ -57,14 +54,11 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.Preflight(ctx); err != nil {
 		return err
 	}
-	if s.cfg.PlaybackDir != "" {
-		defer func() { _ = os.Remove(s.cfg.PlaybackDir) }()
-	}
 	mux := http.NewServeMux()
 	for i, track := range s.cfg.Tracks {
 		var infoPath string
 		if len(track.Source.InfoJSON) > 0 {
-			file, err := os.CreateTemp(s.cfg.PlaybackDir, "sonoscli-info-*.json")
+			file, err := os.CreateTemp("", "sonoscli-info-*.json")
 			if err != nil {
 				return fmt.Errorf("create yt-dlp info file: %w", err)
 			}
@@ -108,7 +102,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	defer func() { _ = ln.Close() }()
 	log.Printf("stream proxy listening on %s tracks=%d", ln.Addr(), len(s.cfg.Tracks))
 
-	go s.shutdownWhenDone(ctx, srv)
+	go s.shutdownWhenIdle(ctx, srv)
 
 	err = srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -126,20 +120,17 @@ func (s *Server) Preflight(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) shutdownWhenDone(ctx context.Context, srv *http.Server) {
+func (s *Server) shutdownWhenIdle(ctx context.Context, srv *http.Server) {
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			_ = srv.Shutdown(shutdownCtx)
-			cancel()
-			return
-		case <-s.done:
-			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			_ = srv.Shutdown(shutdownCtx)
-			cancel()
 			return
 		case <-ticker.C:
 			s.mu.Lock()
@@ -151,20 +142,16 @@ func (s *Server) shutdownWhenDone(ctx context.Context, srv *http.Server) {
 			if active > 0 {
 				continue
 			}
-			// In multi-track mode, never shut down until every configured
-			// track has been delivered to natural EOF at least once. Sonos
-			// pre-fetches upcoming queue items briefly to determine size
-			// and disconnects, then refetches them later when it actually
-			// plays them — if we shut down between those events, Sonos
-			// gets a connection refused on the second fetch and stops. Bound
-			// that grace so stopped/abandoned playlists are still reaped.
-			if multi && !allDone && idleFor < s.cfg.incompletePlaylistIdleTimeout() {
-				continue
+			idleLimit := s.cfg.IdleTimeout
+			switch {
+			case !multi && allDone:
+				// Give Sonos time to reconnect after draining a short clip in its probe.
+				idleLimit = 3 * time.Second
+			case multi && !allDone:
+				// A later playlist item may only have been prefetched so far.
+				idleLimit = s.cfg.incompletePlaylistIdleTimeout()
 			}
-			if idleFor >= s.cfg.IdleTimeout {
-				shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-				_ = srv.Shutdown(shutdownCtx)
-				cancel()
+			if idleFor >= idleLimit {
 				return
 			}
 		}
@@ -181,7 +168,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	s.mu.Lock()
+	complete := s.allTracksCompleted()
+	s.mu.Unlock()
+	state := "serving"
+	if complete {
+		state = "complete"
+	}
+	_, _ = io.WriteString(w, state)
 }
 
 func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track Track, infoPath string) {
@@ -214,13 +212,6 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 		s.streams.Done()
 	}()
 
-	markerPath := s.cfg.PlaybackMarker()
-	setupProbe := false
-	if markerPath != "" {
-		if marker, err := os.Stat(markerPath); err == nil {
-			setupProbe = marker.Size() < PlaybackStartedSize
-		}
-	}
 	log.Printf("client %q requested %s source=%q", r.RemoteAddr, track.Path, track.Source.URL) //nolint:gosec // diagnostic log only; values are quoted.
 	media, err := s.startMedia(r.Context(), track.Source, infoPath)
 	if err != nil {
@@ -247,11 +238,9 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 	}
 
 	audio := io.Reader(media.stdout)
-	hasAudio := false
-	if infoPath != "" || markerPath != "" {
+	if infoPath != "" {
 		buffered := bufio.NewReader(media.stdout)
-		_, peekErr := buffered.Peek(1)
-		if infoPath != "" && errors.Is(peekErr, io.EOF) && r.Context().Err() == nil {
+		if _, peekErr := buffered.Peek(1); errors.Is(peekErr, io.EOF) && r.Context().Err() == nil {
 			media.stop()
 			log.Printf("yt-dlp info download produced no audio; retrying %q", track.Source.URL)
 			media, err = s.startMedia(r.Context(), track.Source, "")
@@ -261,45 +250,26 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 			}
 			defer media.stop()
 			buffered.Reset(media.stdout)
-			_, peekErr = buffered.Peek(1)
 		}
-		hasAudio = peekErr == nil
 		audio = buffered
 	}
 
-	var naturalEOF bool
+	var written int64
 	var copyErr error
 	if streamICY {
-		naturalEOF, copyErr = writeICY(writer, audio, track.Source.DisplayTitle(), track.Source.URL)
+		written, copyErr = writeICY(writer, audio, track.Source.DisplayTitle(), track.Source.URL)
 	} else {
-		_, copyErr = io.Copy(writer, audio)
-		naturalEOF = copyErr == nil
+		written, copyErr = io.Copy(writer, audio)
 	}
 	if copyErr != nil {
 		log.Printf("client %q stream copy failed: %v", r.RemoteAddr, copyErr) //nolint:gosec // diagnostic log only; values are quoted.
 	}
-	if naturalEOF && markerPath != "" {
-		naturalEOF = !setupProbe && hasAudio && media.wait() == nil && r.Context().Err() == nil
-		if naturalEOF {
-			// The foreground removes this marker once it stops observing startup.
-			if err := os.Truncate(markerPath, PlaybackCompleteSize); err != nil && !errors.Is(err, os.ErrNotExist) {
-				log.Printf("mark stream completion: %v", err)
-			}
-		}
-	}
-	log.Printf("client %q stream ended path=%s naturalEOF=%v", r.RemoteAddr, track.Path, naturalEOF) //nolint:gosec // diagnostic log only; values are quoted.
-	if naturalEOF {
+	complete := copyErr == nil && written > 0 && media.wait() == nil && r.Context().Err() == nil
+	log.Printf("client %q stream ended path=%s complete=%v", r.RemoteAddr, track.Path, complete) //nolint:gosec // diagnostic log only; values are quoted.
+	if complete {
 		s.mu.Lock()
 		s.completed[track.Path] = true
 		s.mu.Unlock()
-		// Single-track mode keeps its fast-shutdown behaviour: once the
-		// only source has been delivered in full, signal the daemon to
-		// exit immediately. Multi-track mode relies on the idle-timeout
-		// loop in shutdownWhenDone, which waits until every configured
-		// track has completed before honouring the idle timer.
-		if !s.cfg.MultiTrack() {
-			s.once.Do(func() { close(s.done) })
-		}
 	}
 }
 
@@ -336,7 +306,7 @@ func (s *Server) startMedia(parent context.Context, source Source, infoPath stri
 		defer func() { _ = stdout.Close() }()
 	}
 
-	cmd := s.ffmpegCommand(ctx, streamURL, input, s.cfg.PlaybackDir != "" || infoPath != "")
+	cmd := s.ffmpegCommand(ctx, streamURL, input)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		media.stop()

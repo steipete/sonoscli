@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -18,8 +17,6 @@ const (
 	DefaultIncompletePlaylistIdleTimeout = 5 * time.Minute
 	HealthPath                           = "/healthz"
 	HealthTokenQuery                     = "token"
-	PlaybackStartedSize                  = 1
-	PlaybackCompleteSize                 = 2
 )
 
 type ServerConfig struct {
@@ -33,14 +30,6 @@ type ServerConfig struct {
 	Bitrate     string
 	IdleTimeout time.Duration
 	HealthToken string
-	PlaybackDir string
-}
-
-func (cfg ServerConfig) PlaybackMarker() string {
-	if cfg.PlaybackDir == "" {
-		return ""
-	}
-	return filepath.Join(cfg.PlaybackDir, "playback")
 }
 
 // Track is one item in a multi-track stream proxy. Each track has its own

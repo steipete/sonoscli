@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -76,6 +77,27 @@ func TestHealthEndpoint(t *testing.T) {
 	}
 	if got := rec.Result().Header.Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("cache-control = %q, want no-store", got)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("unexpected HEAD body %q", rec.Body.String())
+	}
+}
+
+func TestHealthEndpointReportsAllTrackCompletions(t *testing.T) {
+	t.Parallel()
+
+	srv := NewServer(ServerConfig{HealthToken: "abc123", Tracks: []Track{{Path: "/first"}, {Path: "/second"}}})
+	for _, tc := range []struct{ completed, want string }{
+		{"/first", "serving"},
+		{"/second", "complete"},
+	} {
+		srv.completed[tc.completed] = true
+		req := httptest.NewRequest(http.MethodGet, HealthPath+"?token=abc123", nil)
+		rec := httptest.NewRecorder()
+		srv.handleHealth(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != tc.want {
+			t.Fatalf("health = %d %q, want 200 %q", rec.Code, rec.Body.String(), tc.want)
+		}
 	}
 }
 
@@ -195,9 +217,6 @@ fi
 [ "$#" -eq 9 ] && [ "$8" = "--load-info-json" ] || exit 1
 printf '%s\n' "$9" >> "$0.calls"
 printf '%s' 'audio'
-if [ "$(wc -l < "$0.calls")" -eq 2 ]; then
-  exec /bin/cat /dev/zero
-fi
 `
 	if err := os.WriteFile(ytDLP, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -207,11 +226,7 @@ fi
 		t.Fatal(err)
 	}
 	addr := "127.0.0.1:" + freeTestTCPPort(t)
-	cfg := ServerConfig{Addr: addr, Source: src, YTDLPPath: ytDLP, FFmpegPath: fakeFFmpegEchoStdin(t), PlaybackDir: t.TempDir()}
-	marker := cfg.PlaybackMarker()
-	if err := os.WriteFile(marker, make([]byte, PlaybackStartedSize), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	cfg := ServerConfig{Addr: addr, Source: src, YTDLPPath: ytDLP, FFmpegPath: fakeFFmpegEchoStdin(t), HealthToken: "test-token"}
 	srv := NewServer(cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -233,8 +248,7 @@ fi
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	probeAudio := make([]byte, len("audio"))
-	_, probeErr := io.ReadFull(probe.Body, probeAudio)
+	probeAudio, probeErr := io.ReadAll(probe.Body)
 	_ = probe.Body.Close()
 	if probeErr != nil || string(probeAudio) != "audio" {
 		t.Fatalf("probe audio = %q, %v", probeAudio, probeErr)
@@ -258,6 +272,20 @@ fi
 		t.Fatalf("info file mode = %o", stat.Mode().Perm())
 	}
 
+	healthReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+HealthPath+"?token=test-token", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := http.DefaultClient.Do(healthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := io.ReadAll(health.Body)
+	_ = health.Body.Close()
+	if err != nil || health.StatusCode != http.StatusOK || string(status) != "complete" {
+		t.Fatalf("health after probe = %d %q, %v", health.StatusCode, status, err)
+	}
+
 	playback, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -267,17 +295,14 @@ fi
 	if err != nil || string(body) != "audio" {
 		t.Fatalf("playback audio = %q, %v", body, err)
 	}
+	cancel()
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-ctx.Done():
-		t.Fatal("proxy did not exit after playback")
-	}
-	stat, err = os.Stat(marker)
-	if err != nil || stat.Size() != PlaybackCompleteSize {
-		t.Fatalf("completion marker = %v, %v", stat, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy did not exit after cancellation")
 	}
 	calls, err = os.ReadFile(ytDLP + ".calls")
 	if err != nil || string(calls) != "resolve\n"+infoPath+"\n"+infoPath+"\n" {
@@ -288,44 +313,29 @@ fi
 	}
 }
 
-func TestSetupProbeKeepsShortClipAvailableForPlayback(t *testing.T) {
+func TestCompletionRequiresAudioAndSuccessfulFFmpeg(t *testing.T) {
 	t.Parallel()
 
-	cfg := ServerConfig{
-		Source:      Source{URL: "https://example.com/clip.mp3"},
-		FFmpegPath:  fakeFFmpeg(t, "short clip"),
-		PlaybackDir: t.TempDir(),
-	}
-	marker := cfg.PlaybackMarker()
-	if err := os.WriteFile(marker, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	srv := NewServer(cfg)
-
-	for _, size := range []int64{0, PlaybackStartedSize} {
-		if err := os.Truncate(marker, size); err != nil {
-			t.Fatal(err)
-		}
-		req := httptest.NewRequest(http.MethodGet, DefaultPath, nil)
-		rec := httptest.NewRecorder()
-		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], "")
-		if rec.Body.String() != "short clip\n" {
-			t.Fatalf("clip body = %q", rec.Body.String())
-		}
-		select {
-		case <-srv.done:
-			if size == 0 {
-				t.Fatal("setup probe stopped the proxy")
+	for _, tc := range []struct{ name, script, want string }{
+		{"empty", "exit 0", "serving"},
+		{"failed after output", "printf audio; exit 1", "serving"},
+		{"successful", "printf audio", "complete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+			if err := os.WriteFile(ffmpeg, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
 			}
-		default:
-			if size == PlaybackStartedSize {
-				t.Fatal("complete playback did not stop the proxy")
+			srv := NewServer(ServerConfig{FFmpegPath: ffmpeg})
+			req := httptest.NewRequest(http.MethodGet, DefaultPath, nil)
+			req.Header.Set("Icy-MetaData", "1")
+			srv.handleTrackStream(httptest.NewRecorder(), req, srv.cfg.Tracks[0], "")
+			rec := httptest.NewRecorder()
+			srv.handleHealth(rec, httptest.NewRequest(http.MethodGet, HealthPath, nil))
+			if rec.Body.String() != tc.want {
+				t.Fatalf("health = %q, want %q", rec.Body.String(), tc.want)
 			}
-		}
-	}
-	stat, err := os.Stat(marker)
-	if err != nil || stat.Size() != PlaybackCompleteSize {
-		t.Fatalf("completion marker = %v, %v", stat, err)
+		})
 	}
 }
 
@@ -337,13 +347,9 @@ func TestFFmpegEarlyExitReleasesDownloaderPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := ServerConfig{
-		Source:      Source{URL: "https://example.com/video", UseYTDLP: true},
-		FFmpegPath:  fakeFFmpeg(t, "partial audio"),
-		YTDLPPath:   ytDLP,
-		PlaybackDir: t.TempDir(),
-	}
-	if err := os.WriteFile(cfg.PlaybackMarker(), make([]byte, PlaybackStartedSize), 0o600); err != nil {
-		t.Fatal(err)
+		Source:     Source{URL: "https://example.com/video", UseYTDLP: true},
+		FFmpegPath: fakeFFmpeg(t, "partial audio"),
+		YTDLPPath:  ytDLP,
 	}
 	srv := NewServer(cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -354,9 +360,8 @@ func TestFFmpegEarlyExitReleasesDownloaderPipe(t *testing.T) {
 	if ctx.Err() != nil || rec.Body.String() != "partial audio\n" {
 		t.Fatalf("stream failed to return promptly: body = %q, context = %v", rec.Body.String(), ctx.Err())
 	}
-	stat, err := os.Stat(cfg.PlaybackMarker())
-	if err != nil || stat.Size() != PlaybackStartedSize {
-		t.Fatalf("partial audio changed completion marker: %v, %v", stat, err)
+	if srv.completed[DefaultPath] {
+		t.Fatal("partial audio was marked complete")
 	}
 }
 
@@ -398,10 +403,9 @@ exec /bin/cat
 		t.Fatal(err)
 	}
 	cfg := ServerConfig{
-		Source:      Source{URL: "https://example.com/video", UseYTDLP: true},
-		FFmpegPath:  ffmpeg,
-		YTDLPPath:   ytDLP,
-		PlaybackDir: t.TempDir(),
+		Source:     Source{URL: "https://example.com/video", UseYTDLP: true},
+		FFmpegPath: ffmpeg,
+		YTDLPPath:  ytDLP,
 	}
 	srv := NewServer(cfg)
 	req := httptest.NewRequest(http.MethodGet, DefaultPath, nil)
@@ -815,7 +819,7 @@ func TestShutdownWaitsForAllMultiTrackCompletions(t *testing.T) {
 	httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
 	done := make(chan struct{})
 	go func() {
-		srv.shutdownWhenDone(context.Background(), httpSrv)
+		srv.shutdownWhenIdle(context.Background(), httpSrv)
 		close(done)
 	}()
 
@@ -861,7 +865,7 @@ func TestShutdownReapsIncompleteMultiTrackAfterIdleGrace(t *testing.T) {
 	httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
 	done := make(chan struct{})
 	go func() {
-		srv.shutdownWhenDone(context.Background(), httpSrv)
+		srv.shutdownWhenIdle(context.Background(), httpSrv)
 		close(done)
 	}()
 
@@ -890,24 +894,46 @@ func TestServeListenError(t *testing.T) {
 	}
 }
 
-func TestShutdownWhenDone(t *testing.T) {
+func TestShutdownAfterCompletedSingleTrackGoesIdle(t *testing.T) {
 	t.Parallel()
 
-	srv := NewServer(ServerConfig{IdleTimeout: time.Millisecond})
-	httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
-	done := make(chan struct{})
-	go func() {
-		srv.shutdownWhenDone(context.Background(), httpSrv)
-		close(done)
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		srv := NewServer(ServerConfig{IdleTimeout: time.Millisecond})
+		srv.completed[DefaultPath] = true
+		srv.active = 1
+		httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
+		done := make(chan struct{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			srv.shutdownWhenIdle(ctx, httpSrv)
+			close(done)
+		}()
+		time.Sleep(4 * time.Second)
+		select {
+		case <-done:
+			t.Fatal("proxy stopped with a client still connected")
+		default:
+		}
+		srv.mu.Lock()
+		srv.active = 0
+		srv.lastActive = time.Now()
+		srv.mu.Unlock()
 
-	srv.once.Do(func() { close(srv.done) })
-
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatalf("shutdown did not observe done channel")
-	}
+		time.Sleep(3*time.Second - time.Millisecond)
+		select {
+		case <-done:
+			t.Fatal("proxy stopped before three idle seconds")
+		default:
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("proxy did not stop after three idle seconds")
+		}
+	})
 }
 
 func TestShutdownWhenIdle(t *testing.T) {
@@ -917,7 +943,7 @@ func TestShutdownWhenIdle(t *testing.T) {
 	httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
 	done := make(chan struct{})
 	go func() {
-		srv.shutdownWhenDone(context.Background(), httpSrv)
+		srv.shutdownWhenIdle(context.Background(), httpSrv)
 		close(done)
 	}()
 
@@ -944,20 +970,20 @@ func TestWriteICYShortAndWriteError(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
-	natural, err := writeICY(&buf, strings.NewReader("short"), "Title", "https://example.com")
+	written, err := writeICY(&buf, strings.NewReader("short"), "Title", "https://example.com")
 	if err != nil {
 		t.Fatalf("unexpected short ICY error: %v", err)
 	}
-	if !natural || buf.String() != "short" {
-		t.Fatalf("natural=%v body=%q", natural, buf.String())
+	if written != 5 || buf.String() != "short" {
+		t.Fatalf("written=%d body=%q", written, buf.String())
 	}
 
-	natural, err = writeICY(errWriter{}, strings.NewReader("short"), "Title", "https://example.com")
+	written, err = writeICY(errWriter{}, strings.NewReader("short"), "Title", "https://example.com")
 	if err == nil {
 		t.Fatalf("expected write error")
 	}
-	if natural {
-		t.Fatalf("expected unnatural EOF on write error")
+	if written != 0 {
+		t.Fatalf("written=%d, want 0", written)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -37,9 +38,7 @@ type streamDaemonInfo struct {
 	PublicURL string
 	LogPath   string
 	stop      func()
-	arm       func() error
-	finished  func() bool
-	release   func()
+	finished  func(context.Context) bool
 }
 
 var newPlayURLTarget = func(ctx context.Context, flags *rootFlags) (playURLTarget, error) {
@@ -151,9 +150,6 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if daemon.release != nil {
-				defer daemon.release()
-			}
 			playing := false
 			defer func() {
 				if !playing {
@@ -165,11 +161,6 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 			uri := publicURL
 			if err := target.client.SetAVTransportURI(cmd.Context(), uri, meta); err != nil {
 				return err
-			}
-			if daemon.arm != nil {
-				if err := daemon.arm(); err != nil {
-					return fmt.Errorf("mark stream playback start: %w", err)
-				}
 			}
 			if err := target.client.Play(cmd.Context()); err != nil {
 				return err
@@ -233,8 +224,11 @@ func waitForStreamPlayback(ctx context.Context, getTransportInfo func(context.Co
 			return state, nil
 		case "STOPPED", "NO_MEDIA_PRESENT":
 			if stopped {
-				if daemon.finished != nil && daemon.finished() {
-					return state, nil
+				if daemon.finished != nil && daemon.finished(pollCtx) {
+					return state, ctx.Err()
+				}
+				if err := ctx.Err(); err != nil {
+					return state, err
 				}
 				return state, fmt.Errorf("speaker stopped before audio started (daemon log: %s)", daemon.LogPath)
 			}
@@ -251,7 +245,6 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 		return streamDaemonInfo{}, err
 	}
 	cfg.HealthToken = token
-	single := len(cfg.Tracks) == 0
 
 	cfg, err = cfg.Normalize(ctx)
 	if err != nil {
@@ -264,27 +257,6 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return streamDaemonInfo{}, err
-	}
-
-	var release func()
-	ready := false
-	if single {
-		cfg.PlaybackDir, err = os.MkdirTemp(dir, "playback-*")
-		if err != nil {
-			return streamDaemonInfo{}, err
-		}
-		release = func() {
-			_ = os.Remove(cfg.PlaybackMarker())
-			_ = os.Remove(cfg.PlaybackDir)
-		}
-		defer func() {
-			if !ready {
-				release()
-			}
-		}()
-		if err := os.WriteFile(cfg.PlaybackMarker(), nil, 0o600); err != nil {
-			return streamDaemonInfo{}, err
-		}
 	}
 
 	configFile, err := os.CreateTemp(dir, "stream-*.json")
@@ -325,9 +297,6 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 		close(reaped)
 	}()
 	stop := func() {
-		if cfg.PlaybackDir != "" {
-			defer func() { _ = os.RemoveAll(cfg.PlaybackDir) }()
-		}
 		// SIGTERM lets the daemon end its ffmpeg and yt-dlp processes. Windows can only kill.
 		if proc.Process.Signal(syscall.SIGTERM) == nil {
 			select {
@@ -350,23 +319,27 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 		return streamDaemonInfo{}, err
 	}
 
-	finished := func() bool {
-		select {
-		case <-reaped:
-			if proc.ProcessState.Success() {
-				marker, err := os.Stat(cfg.PlaybackMarker())
-				return err == nil && marker.Size() == streamproxy.PlaybackCompleteSize
-			}
-		default:
-		}
+	finished := func(ctx context.Context) bool { return streamProxyFinished(ctx, healthURL) }
+	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, stop: stop, finished: finished}, nil
+}
+
+func streamProxyFinished(ctx context.Context, healthURL string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+	if err != nil {
 		return false
 	}
-	var arm func() error
-	if single {
-		arm = func() error { return os.Truncate(cfg.PlaybackMarker(), streamproxy.PlaybackStartedSize) }
+	client := &http.Client{
+		Timeout:       500 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	ready = true
-	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, stop: stop, arm: arm, finished: finished, release: release}, nil
+	resp, err := client.Do(req) //nolint:gosec // URL points to the local, token-protected proxy.
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	const complete = "complete"
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(complete)+1)))
+	return err == nil && resp.StatusCode == http.StatusOK && string(body) == complete
 }
 
 func streamProxyDir() (string, error) {

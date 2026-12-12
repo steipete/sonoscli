@@ -82,6 +82,6 @@ The command launches the proxy in the background. On Unix, playback can continue
 
 For a single media page, `play-url` resolves it once and the proxy gives the saved extraction to `yt-dlp` for each connection. If a download produces no audio, the proxy retries that connection once by asking `yt-dlp` to fetch the page URL again.
 
-After asking Sonos to play a single item, the command checks the speaker's transport state every 250 ms for up to 20 seconds. Two consecutive `STOPPED` or `NO_MEDIA_PRESENT` states stop the proxy and report `speaker stopped before audio started (daemon log: <path>)`. A short clip can still succeed if the daemon already exited after delivering it in full.
+After asking Sonos to play a single item, the command checks the speaker's transport state every 250 ms for up to 20 seconds. Two consecutive `STOPPED` or `NO_MEDIA_PRESENT` states stop the proxy and report `speaker stopped before audio started (daemon log: <path>)` unless the proxy reports that it delivered the audio in full. The proxy stays available for three idle seconds after delivery so the speaker can reconnect after a probe.
 
 The command returns success if Sonos reports `PLAYING`, the check times out, or the transport state cannot be read. JSON output includes `state` with the last observed transport state, or an empty string if the check could not read one.

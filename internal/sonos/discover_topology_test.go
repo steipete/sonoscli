@@ -245,3 +245,27 @@ func TestDiscoverTopologyPrefersMajorityGrouping(t *testing.T) {
 		t.Fatalf("Den group = %+v, found=%t, error=%v, want the grouping two of three speakers report", group, found, err)
 	}
 }
+
+func TestDiscoverTopologyScansWhenOnlyAHiddenSpeakerAnswers(t *testing.T) {
+	den := Member{IP: "192.0.2.10", Name: "Den", IsVisible: true}
+	sub := Member{IP: "192.0.2.5", Name: "Sub"}
+	stubTopologyDiscovery(t, respondFrom(sub.IP),
+		func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
+			if ip == sub.IP {
+				return testTopology(sub), nil
+			}
+			return testTopology(den, sub), nil
+		})
+
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) { return den.IP, nil }
+	top, err := DiscoverTopology(t.Context(), TopologyOptions{})
+	if err != nil || top.ResponderIP != den.IP {
+		t.Fatalf("DiscoverTopology = %+v, %v, want the scanned room", top, err)
+	}
+
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) { return "", errNoSubnetSpeaker }
+	top, err = DiscoverTopology(t.Context(), TopologyOptions{})
+	if err != nil || top.ResponderIP != sub.IP {
+		t.Fatalf("DiscoverTopology = %+v, %v, want the hidden speaker as a last resort", top, err)
+	}
+}

@@ -120,8 +120,13 @@ func discoverTopology(ctx context.Context, timeout time.Duration, match func(Top
 		window = timeout / 2
 	}
 	search := searchTopologies(ctx, timeout, window, match)
+	var hidden Topology
 	if len(search.replies) > 0 {
-		return chooseTopology(search.replies), nil, nil
+		top := chooseTopology(search.replies)
+		if hasMember(top, func(m Member) bool { return m.IsVisible }) {
+			return top, nil, nil
+		}
+		hidden = top // Only an unbonded sub answered. Look for a room before settling for it.
 	}
 
 	var ip string
@@ -131,7 +136,7 @@ func discoverTopology(ctx context.Context, timeout time.Duration, match func(Top
 	}
 	if scanErr == nil {
 		top, err := queryTopology(ctx, ip, timeout)
-		if err == nil && hasTopologyMembers(top) {
+		if err == nil && hasMember(top, anyMember) {
 			top.ResponderIP = ip
 			return top, nil, nil
 		}
@@ -139,6 +144,9 @@ func discoverTopology(ctx context.Context, timeout time.Duration, match func(Top
 			err = errors.New("empty topology")
 		}
 		scanErr = fmt.Errorf("get topology from %s: %w", ip, err)
+	}
+	if len(hidden.Groups) > 0 {
+		return hidden, nil, nil
 	}
 	if search.err == nil && search.topologyErr == nil && errors.Is(scanErr, errNoSubnetSpeaker) {
 		return Topology{}, search.responses, errEmptyDiscovery
@@ -236,7 +244,7 @@ func searchTopologies(ctx context.Context, timeout, window time.Duration, match 
 				}
 				continue
 			}
-			if !hasTopologyMembers(reply.Topology) {
+			if !hasMember(reply.Topology, anyMember) {
 				continue
 			}
 			collected.replies = append(collected.replies, reply.Topology)
@@ -248,24 +256,15 @@ func searchTopologies(ctx context.Context, timeout, window time.Duration, match 
 	}
 }
 
-func hasTopologyMembers(top Topology) bool {
-	for _, g := range top.Groups {
-		if len(g.Members) > 0 {
-			return true
-		}
-	}
-	return false
+func anyMember(Member) bool { return true }
+
+func hasMember(top Topology, match func(Member) bool) bool {
+	return slices.ContainsFunc(top.Groups, func(g Group) bool { return slices.ContainsFunc(g.Members, match) })
 }
 
+// authoritative reports whether the topology came from a room that is itself part of it.
 func authoritative(top Topology) bool {
-	for _, g := range top.Groups {
-		for _, m := range g.Members {
-			if m.IP == top.ResponderIP && m.IsVisible {
-				return true
-			}
-		}
-	}
-	return false
+	return hasMember(top, func(m Member) bool { return m.IsVisible && m.IP == top.ResponderIP })
 }
 
 // chooseTopology returns the view most speakers agree on, not the largest one: an

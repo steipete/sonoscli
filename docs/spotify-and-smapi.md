@@ -23,7 +23,7 @@ Supported types: `track`, `album`, `playlist`, `show`, `episode`.
 
 ## Path 2 — Search via Sonos SMAPI
 
-SMAPI is the Sonos Music API — the same protocol the Sonos app uses to browse and search music services (Spotify, Apple Music, TuneIn, …). No third-party app credentials are needed, but some services require local SMAPI auth before search or playback works.
+SMAPI is the Sonos Music API. It browses and searches services without third-party app credentials. Sonos Radio supports browsing and search without account linking. TuneIn publishes `stations` and `podcasts` as search categories.
 
 ```bash
 sonos smapi services
@@ -38,7 +38,7 @@ To search-and-play in one step:
 sonos play spotify --name "Kitchen" --category albums "kind of blue"
 ```
 
-For non-Spotify services, `--open` and `--enqueue` use Sonos queue metadata compatible with SoCo's generic music-service path. This is the path needed by AppLink services such as QQ Music and NetEase Cloud Music once the service is authenticated.
+Use `--open` to play a radio station directly from search or browse results. For queueable non-Spotify results, `--open` and `--enqueue` use SoCo-compatible queue metadata.
 
 ### One-time auth for some services
 
@@ -74,7 +74,7 @@ You only need this if you specifically want Spotify-side search behavior; SMAPI 
 | ----------------------------------------------------------------------- | ----------------------- |
 | Already have a Spotify URI / link, just play it                         | `sonos open`            |
 | Search "spotify in the Sonos app", play top result                      | `sonos play spotify`    |
-| Inspect what services are linked / browse / debug                       | `sonos smapi …`         |
+| List available services or browse their catalogs                       | `sonos smapi …`         |
 | Want raw Spotify catalog responses (markets, episodes, shows)           | `sonos search spotify`  |
 
 In short: prefer `open` and `play spotify`. Drop down to `smapi` for browsing or to `search spotify` only when you specifically need the Spotify Web API.

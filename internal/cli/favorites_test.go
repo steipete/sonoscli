@@ -36,6 +36,10 @@ func (f *fakeFavoritesClient) PlayFavorite(ctx context.Context, favorite sonos.D
 	return nil
 }
 
+func (f *fakeFavoritesClient) PlayFavoriteFolder(context.Context, sonos.FavoriteFolder, int, sonos.SMAPITokenStore) (sonos.FavoriteFolderSelection, error) {
+	panic("unexpected folder playback")
+}
+
 func TestFavoritesListJSON(t *testing.T) {
 	flags := &rootFlags{Name: "Kitchen", Timeout: 2 * time.Second, Format: formatJSON}
 	cmd := newFavoritesListCmd(flags)

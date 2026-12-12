@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,7 +19,7 @@ func newSMAPICmd(flags *rootFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "smapi",
 		Short: "Sonos music-service browsing/search via SMAPI",
-		Long: "SMAPI lets Sonos controllers browse/search linked music services (e.g. Spotify) without Spotify Web API credentials. " +
+		Long: "SMAPI lets Sonos controllers browse and search music services without Spotify Web API credentials. " +
 			"Some services require a one-time DeviceLink/AppLink authentication flow before search works.",
 	}
 
@@ -416,8 +417,8 @@ func newSMAPISearchCmd(flags *rootFlags) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:          "search <query>",
-		Short:        "Search a linked Sonos music service (SMAPI)",
-		Long:         "Searches a linked service (e.g. Spotify) via Sonos SMAPI. Does not require Spotify Web API credentials.",
+		Short:        "Search a Sonos music service (SMAPI)",
+		Long:         "Searches a music service via Sonos SMAPI without Spotify Web API credentials.",
 		Args:         cobra.MinimumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -471,7 +472,7 @@ func newSMAPISearchCmd(flags *rootFlags) *cobra.Command {
 					return fmt.Errorf("--index %d out of range (got %d results)", index, len(flat))
 				}
 				selected := flat[index-1]
-				if err := enqueueSMAPISelection(ctx, newSonosClient(target.coordinatorIP, flags.Timeout), svc, selected, doOpen); err != nil {
+				if err := openSMAPISelection(ctx, target.coordinatorIP, flags.Timeout, svc, selected, doOpen); err != nil {
 					return err
 				}
 			}
@@ -487,7 +488,7 @@ func newSMAPISearchCmd(flags *rootFlags) *cobra.Command {
 						"result":    res,
 						"selected":  selected,
 						"action": map[string]any{
-							"enqueue": true,
+							"enqueue": !selected.IsRadio(),
 							"playNow": doOpen,
 						},
 					})
@@ -581,7 +582,7 @@ func newSMAPIBrowseCmd(flags *rootFlags) *cobra.Command {
 					return fmt.Errorf("--index %d out of range (got %d results)", index, len(flat))
 				}
 				selected := flat[index-1]
-				if err := enqueueSMAPISelection(ctx, newSonosClient(target.coordinatorIP, flags.Timeout), svc, selected, doOpen); err != nil {
+				if err := openSMAPISelection(ctx, target.coordinatorIP, flags.Timeout, svc, selected, doOpen); err != nil {
 					return err
 				}
 			}
@@ -595,7 +596,7 @@ func newSMAPIBrowseCmd(flags *rootFlags) *cobra.Command {
 						"browse":    res,
 						"selected":  selected,
 						"action": map[string]any{
-							"enqueue": true,
+							"enqueue": !selected.IsRadio(),
 							"playNow": doOpen,
 						},
 					})
@@ -634,7 +635,15 @@ func writeSMAPIItems(cmd *cobra.Command, flags *rootFlags, items []sonos.SMAPIIt
 	return writeTable(cmd, flags, []string{"INDEX", "TYPE", "TITLE", "ID"}, rows)
 }
 
-func enqueueSMAPISelection(ctx context.Context, c *sonos.Client, svc sonos.MusicServiceDescriptor, selected sonos.SMAPIItem, playNow bool) error {
+func openSMAPISelection(ctx context.Context, coordinatorIP string, timeout time.Duration, svc sonos.MusicServiceDescriptor, selected sonos.SMAPIItem, playNow bool) error {
+	isRadio := selected.IsRadio()
+	if isRadio && !playNow {
+		return fmt.Errorf("radio station %q cannot be enqueued, use --open", cmp.Or(selected.Title, selected.ID))
+	}
+	c := newSonosClient(coordinatorIP, timeout)
+	if isRadio {
+		return c.PlaySMAPIRadio(ctx, svc, selected)
+	}
 	ref := strings.TrimSpace(selected.ID)
 	title := strings.TrimSpace(selected.Title)
 	if _, ok := sonos.ParseSpotifyRef(ref); ok {

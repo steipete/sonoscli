@@ -100,8 +100,12 @@ func TestSMAPIClient_BeginAndCompleteAuthentication_DeviceLink(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/smapi", func(w http.ResponseWriter, r *http.Request) {
 		action := strings.Trim(r.Header.Get("SOAPACTION"), `"`)
+		body, _ := ioReadAllLimit(r.Body, 1<<20)
 		switch action {
 		case smapiSOAPAction + "getDeviceLinkCode":
+			if !checkSMAPIArgOrder(t, w, body, "householdId") {
+				return
+			}
 			_, _ = w.Write([]byte(`<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
   <s:Body>
@@ -115,6 +119,9 @@ func TestSMAPIClient_BeginAndCompleteAuthentication_DeviceLink(t *testing.T) {
   </s:Body>
 </s:Envelope>`))
 		case smapiSOAPAction + "getDeviceAuthToken":
+			if !checkSMAPIArgOrder(t, w, body, "householdId", "linkCode", "linkDeviceId") {
+				return
+			}
 			_, _ = w.Write([]byte(`<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
   <s:Body>
@@ -262,16 +269,6 @@ func TestSMAPIClient_BeginAuthentication_AppLinkAndSearchCategories(t *testing.T
 		t.Fatalf("unexpected cats: %#v", cats)
 	}
 
-	// TuneIn special case
-	sm2 := &SMAPIClient{Service: MusicServiceDescriptor{Name: "TuneIn"}}
-	cats2, err := sm2.SearchCategories(context.Background())
-	if err != nil {
-		t.Fatalf("SearchCategories(TuneIn): %v", err)
-	}
-	if got := strings.Join(cats2, ","); got != "hosts,shows,stations" {
-		t.Fatalf("unexpected tunein cats: %q", got)
-	}
-
 	// AppLink begin auth happy path
 	var seenAppLinkBody string
 	mux := http.NewServeMux()
@@ -280,8 +277,10 @@ func TestSMAPIClient_BeginAuthentication_AppLinkAndSearchCategories(t *testing.T
 		if action != smapiSOAPAction+"getAppLink" {
 			t.Fatalf("SOAPACTION: %q", action)
 		}
-		body, _ := io.ReadAll(r.Body)
-		_ = r.Body.Close()
+		body, _ := ioReadAllLimit(r.Body, 1<<20)
+		if !checkSMAPIArgOrder(t, w, body, "householdId", "hardware", "osVersion", "sonosAppName", "callbackPath") {
+			return
+		}
 		seenAppLinkBody = string(body)
 		_, _ = w.Write([]byte(`<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
@@ -333,8 +332,10 @@ func TestSMAPIClient_BeginAuthentication_AppLinkAndSearchCategories(t *testing.T
 	mux2 := http.NewServeMux()
 	mux2.HandleFunc("/smapi", func(w http.ResponseWriter, r *http.Request) {
 		appLinkRequests++
-		body, _ := io.ReadAll(r.Body)
-		_ = r.Body.Close()
+		body, _ := ioReadAllLimit(r.Body, 1<<20)
+		if !checkSMAPIArgOrder(t, w, body, "householdId", "hardware", "osVersion", "sonosAppName", "callbackPath") {
+			return
+		}
 		bodyText := string(body)
 		if appLinkRequests == 1 {
 			_, _ = w.Write([]byte(`<?xml version="1.0"?>
@@ -452,5 +453,48 @@ func TestSMAPI_PresentationMapFetching(t *testing.T) {
 
 	if _, err := fetchPresentationMapURIFromManifest(context.Background(), srv.Client(), srv.URL+"/manifest_missing"); err == nil {
 		t.Fatalf("expected error for missing presentationMap")
+	}
+}
+
+func TestSMAPI_TuneInSearchUsesManifestCategories(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/manifest", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"presentationMap":{"uri":"http://`+r.Host+`/pmap"}}`)
+	})
+	mux.HandleFunc("/pmap", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `<PresentationMap><SearchCategories>
+<Category id="stations" mappedId="search:station" />
+<Category id="podcasts" mappedId="search:show" />
+</SearchCategories></PresentationMap>`)
+	})
+	mux.HandleFunc("/smapi", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := ioReadAllLimit(r.Body, 1<<20)
+		if !checkSMAPIArgOrder(t, w, body, "id", "term", "index", "count") {
+			return
+		}
+		args, err := parseSOAPResponse(body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><searchResponse><searchResult><count>1</count><total>1</total><mediaMetadata><itemType>stream</itemType>`+
+			`<id>`+xmlEscapeText(args["id"])+`</id>`+
+			`</mediaMetadata></searchResult></searchResponse></s:Body></s:Envelope>`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	c := &SMAPIClient{httpClient: srv.Client(), Service: MusicServiceDescriptor{
+		Name: "TuneIn", Auth: MusicServiceAuthAnonymous, ManifestURI: srv.URL + "/manifest", SecureURI: srv.URL + "/smapi",
+	}}
+	cats, err := c.SearchCategories(t.Context())
+	if err != nil || strings.Join(cats, ",") != "podcasts,stations" {
+		t.Fatalf("TuneIn categories = %v, %v", cats, err)
+	}
+	for category, id := range map[string]string{"stations": "search:station", "podcasts": "search:show"} {
+		res, err := c.Search(t.Context(), category, "test", 0, 10)
+		if err != nil || len(res.MediaMetadata) != 1 || res.MediaMetadata[0].ID != id {
+			t.Fatalf("search %q = %+v, %v, want %q", category, res, err, id)
+		}
 	}
 }

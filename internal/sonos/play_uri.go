@@ -29,11 +29,15 @@ func BuildRadioMeta(title string) string {
 	}
 	// TuneIn service descriptor.
 	const tuneInService = "SA_RINCON65031_"
+	return buildRadioDIDL("R:0/0/0", "R:0/0", title, tuneInService)
+}
+
+func buildRadioDIDL(id, parentID, title, desc string) string {
 	return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
-		`<item id="R:0/0/0" parentID="R:0/0" restricted="true">` +
+		`<item id="` + xmlEscapeAttr(id) + `" parentID="` + xmlEscapeAttr(parentID) + `" restricted="true">` +
 		`<dc:title>` + xmlEscapeText(title) + `</dc:title>` +
 		`<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>` +
-		`<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">` + tuneInService + `</desc>` +
+		`<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">` + xmlEscapeText(desc) + `</desc>` +
 		`</item></DIDL-Lite>`
 }
 

@@ -34,14 +34,16 @@ sonos scene list --format json
 
 ```bash
 sonos scene apply evening
-sonos scene apply evening --only "Kitchen"   # experimental
+sonos scene apply evening --only "Kitchen"
 ```
 
 | Flag | What it does |
 | --- | --- |
-| `--only string` | Restore only the saved state for one room (experimental). |
+| `--only string` | Apply grouping, volume, and mute to a single saved room. |
 
-Apply is idempotent. Speakers absent from the current topology are skipped; a failed command to a visible speaker stops the operation with an error. Completed changes are not rolled back.
+Apply issues grouping commands only where the live grouping differs, then restores volume and mute. Absent and invisible speakers are skipped. If a speaker command fails, apply reports the error and keeps completed changes.
+
+With `--only`, a room saved as standalone leaves any group with another visible room. A saved coordinator leaves only if it currently follows another room. A saved member joins the live group containing its saved coordinator, leaving first if it leads a different group with other visible rooms. Grouping stays the same if the member is already in that group or its saved coordinator is absent or invisible. The flag sends commands only to the named room and returns an error if that room is absent from the scene.
 
 ## `sonos scene delete`
 

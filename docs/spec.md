@@ -121,7 +121,7 @@ Room and group volume reads fail on missing or malformed values. Room and group 
 ### Scenes
 
 - `sonos scene save <name>` – capture grouping + per-room volume/mute
-- `sonos scene apply <name>` – restore grouping + per-room volume/mute
+- `sonos scene apply <name> [--only "<Room>"]` – apply the grouping diff and restore per-room volume/mute, optionally for one saved room
 - `sonos scene list` – list saved scenes (`--format json|tsv` supported)
 - `sonos scene delete <name>` – delete a scene
 

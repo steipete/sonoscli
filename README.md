@@ -34,7 +34,7 @@ Spotify:
 - This CLI does not authenticate with Spotify; it enqueues Sonos “Spotify” URIs/metadata.
 
 Spotify search (recommended, no Spotify Web API credentials):
-- `sonos smapi search` uses Sonos SMAPI to search linked services (e.g. Spotify).
+- `sonos smapi search` searches music services, including Sonos Radio without account linking.
 - Some services require a one-time DeviceLink/AppLink flow: `sonos auth smapi begin|complete`.
 
 Spotify search via Spotify Web API (optional):

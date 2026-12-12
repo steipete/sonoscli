@@ -1,8 +1,13 @@
 package sonos
 
 import (
+	"cmp"
 	"context"
+	"encoding/hex"
 	"fmt"
+	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -51,7 +56,7 @@ func (c *Client) ListFavorites(ctx context.Context, start, count int) (Favorites
 func (c *Client) PlayFavorite(ctx context.Context, favorite DIDLItem) error {
 	uri := favoriteURI(favorite)
 	if uri == "" {
-		return fmt.Errorf("favorite has no URI")
+		return fmt.Errorf("favorite %q has no URI", cmp.Or(favorite.Title, favorite.ID))
 	}
 	// Container favorites (service-side albums, playlists, browsable items)
 	// cannot be set as AVTransport URI directly — Sonos rejects them with
@@ -97,4 +102,103 @@ func favoriteURI(favorite DIDLItem) string {
 		return ""
 	}
 	return items[0].URI
+}
+
+type FavoriteFolder struct {
+	ID          string
+	ServiceType string
+}
+
+// ParseFavoriteFolder recognises a shortcut to a music service folder. It has no
+// URI; its metadata names the service and the folder, after an 8-digit hex prefix.
+func ParseFavoriteFolder(favorite DIDLItem) (FavoriteFolder, bool) {
+	if favorite.URI != "" {
+		return FavoriteFolder{}, false
+	}
+	items, err := ParseDIDLItems(favorite.ResMD)
+	if err != nil || len(items) == 0 {
+		return FavoriteFolder{}, false
+	}
+	item := items[0]
+	if item.URI != "" || item.Class != "object.container" || len(item.ID) <= 8 {
+		return FavoriteFolder{}, false
+	}
+	if _, err := hex.DecodeString(item.ID[:8]); err != nil {
+		return FavoriteFolder{}, false
+	}
+	id, err := url.PathUnescape(item.ID[8:])
+	if err != nil || strings.TrimSpace(id) == "" {
+		return FavoriteFolder{}, false
+	}
+	desc, ok := strings.CutPrefix(item.serviceDesc, "SA_RINCON")
+	if !ok {
+		return FavoriteFolder{}, false
+	}
+	serviceType, _, ok := strings.Cut(desc, "_")
+	if n, err := strconv.ParseUint(serviceType, 10, 32); !ok || err != nil || n == 0 {
+		return FavoriteFolder{}, false
+	}
+	return FavoriteFolder{ID: id, ServiceType: serviceType}, true
+}
+
+type FavoriteFolderSelection struct {
+	Item    SMAPIItem
+	Service string
+	Total   int
+}
+
+func (c *Client) PlayFavoriteFolder(ctx context.Context, folder FavoriteFolder, station int, store SMAPITokenStore) (FavoriteFolderSelection, error) {
+	services, err := c.ListAvailableServices(ctx)
+	if err != nil {
+		return FavoriteFolderSelection{}, err
+	}
+	for _, service := range services {
+		if service.ServiceType != folder.ServiceType {
+			continue
+		}
+		sm, err := NewSMAPIClient(ctx, c, service, store)
+		if err != nil {
+			return FavoriteFolderSelection{}, err
+		}
+		selected, err := sm.selectFolderStation(ctx, folder.ID, station)
+		if err != nil {
+			return FavoriteFolderSelection{}, err
+		}
+		return selected, c.PlaySMAPIRadio(ctx, service, selected.Item)
+	}
+	return FavoriteFolderSelection{}, fmt.Errorf("music service with ServiceType %s was not found", folder.ServiceType)
+}
+
+func (c *SMAPIClient) selectFolderStation(ctx context.Context, id string, station int) (FavoriteFolderSelection, error) {
+	const pageSize = 50
+	var found int
+	for start := 0; ; {
+		page, err := c.GetMetadata(ctx, id, start, pageSize, false)
+		if err != nil {
+			return FavoriteFolderSelection{}, err
+		}
+		if page.Count <= 0 {
+			break
+		}
+		if page.Index != start {
+			return FavoriteFolderSelection{}, fmt.Errorf("folder %q returned index %d for requested index %d", id, page.Index, start)
+		}
+		for _, item := range slices.Concat(page.MediaMetadata, page.MediaCollection) {
+			if !item.IsRadio() || item.ID == "" {
+				continue
+			}
+			found++
+			if found == station {
+				return FavoriteFolderSelection{Item: item, Service: c.Service.Name, Total: page.Total}, nil
+			}
+		}
+		start += page.Count
+		if start >= page.Total {
+			break
+		}
+	}
+	if found == 0 {
+		return FavoriteFolderSelection{}, fmt.Errorf("folder has no playable stations, inspect it with `sonos smapi browse --service %q --id %q`", c.Service.Name, id)
+	}
+	return FavoriteFolderSelection{}, fmt.Errorf("--item %d out of range (folder has %d playable stations)", station, found)
 }

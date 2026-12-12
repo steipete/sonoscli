@@ -91,8 +91,8 @@ func (c *SMAPIClient) BeginAuthentication(ctx context.Context) (SMAPIBeginAuthRe
 				LinkDeviceID string `xml:"linkDeviceId"`
 			} `xml:"getDeviceLinkCodeResult"`
 		}
-		if err := c.smapiCallInto(ctx, "getDeviceLinkCode", map[string]string{
-			"householdId": c.HouseholdID,
+		if err := c.smapiCallInto(ctx, "getDeviceLinkCode", []soapArg{
+			{"householdId", c.HouseholdID},
 		}, &out, smapiCallOptions{AllowUnauthed: true}); err != nil {
 			return SMAPIBeginAuthResult{}, err
 		}
@@ -102,13 +102,7 @@ func (c *SMAPIClient) BeginAuthentication(ctx context.Context) (SMAPIBeginAuthRe
 			LinkDeviceID: strings.TrimSpace(out.Result.LinkDeviceID),
 		}, nil
 	case MusicServiceAuthAppLink:
-		res, err := c.getAppLink(ctx, map[string]string{
-			"callbackPath": "",
-			"hardware":     "CLI",
-			"householdId":  c.HouseholdID,
-			"osVersion":    "1.0",
-			"sonosAppName": "sonoscli",
-		})
+		res, err := c.getAppLink(ctx, "CLI", "1.0", "sonoscli", "")
 		if err != nil {
 			return SMAPIBeginAuthResult{}, err
 		}
@@ -116,13 +110,7 @@ func (c *SMAPIClient) BeginAuthentication(ctx context.Context) (SMAPIBeginAuthRe
 			return res, nil
 		}
 
-		res, err = c.getAppLink(ctx, map[string]string{
-			"callbackPath": appLinkCallbackPath(c.Service.ID, c.HouseholdID),
-			"hardware":     "iPhone15,2",
-			"householdId":  c.HouseholdID,
-			"osVersion":    "Version 17.5",
-			"sonosAppName": "ICRU_iPhone15,2",
-		})
+		res, err = c.getAppLink(ctx, "iPhone15,2", "Version 17.5", "ICRU_iPhone15,2", appLinkCallbackPath(c.Service.ID, c.HouseholdID))
 		if err != nil {
 			return SMAPIBeginAuthResult{}, err
 		}
@@ -139,7 +127,7 @@ func (r SMAPIBeginAuthResult) empty() bool {
 	return r.RegURL == "" && r.LinkCode == "" && r.LinkDeviceID == "" && r.AppURL == "" && r.CreateAccountURL == ""
 }
 
-func (c *SMAPIClient) getAppLink(ctx context.Context, args map[string]string) (SMAPIBeginAuthResult, error) {
+func (c *SMAPIClient) getAppLink(ctx context.Context, hardware, osVersion, appName, callbackPath string) (SMAPIBeginAuthResult, error) {
 	var out struct {
 		Result struct {
 			AuthorizeAccount smapiAppLinkAction `xml:"authorizeAccount"`
@@ -147,7 +135,13 @@ func (c *SMAPIClient) getAppLink(ctx context.Context, args map[string]string) (S
 			AppURLEncrypt    bool               `xml:"appUrlEncrypt"`
 		} `xml:"getAppLinkResult"`
 	}
-	if err := c.smapiCallInto(ctx, "getAppLink", args, &out, smapiCallOptions{AllowUnauthed: true}); err != nil {
+	if err := c.smapiCallInto(ctx, "getAppLink", []soapArg{
+		{"householdId", c.HouseholdID},
+		{"hardware", hardware},
+		{"osVersion", osVersion},
+		{"sonosAppName", appName},
+		{"callbackPath", callbackPath},
+	}, &out, smapiCallOptions{AllowUnauthed: true}); err != nil {
 		return SMAPIBeginAuthResult{}, err
 	}
 	return SMAPIBeginAuthResult{
@@ -193,10 +187,10 @@ func (c *SMAPIClient) CompleteAuthentication(ctx context.Context, linkCode, link
 			PrivateKey string `xml:"privateKey"` //nolint:gosec // SMAPI key returned by Sonos and stored intentionally.
 		} `xml:"getDeviceAuthTokenResult"`
 	}
-	if err := c.smapiCallInto(ctx, "getDeviceAuthToken", map[string]string{
-		"householdId":  c.HouseholdID,
-		"linkCode":     linkCode,
-		"linkDeviceId": linkDeviceID,
+	if err := c.smapiCallInto(ctx, "getDeviceAuthToken", []soapArg{
+		{"householdId", c.HouseholdID},
+		{"linkCode", linkCode},
+		{"linkDeviceId", linkDeviceID},
 	}, &out, smapiCallOptions{AllowUnauthed: true}); err != nil {
 		return SMAPITokenPair{}, err
 	}
@@ -300,11 +294,11 @@ func (c *SMAPIClient) Search(ctx context.Context, category, term string, index, 
 		Result smapiMediaList `xml:"searchResult"`
 	}
 
-	if err := c.smapiCallInto(ctx, "search", map[string]string{
-		"id":    searchID,
-		"term":  term,
-		"index": fmt.Sprintf("%d", index),
-		"count": fmt.Sprintf("%d", count),
+	if err := c.smapiCallInto(ctx, "search", []soapArg{
+		{"id", searchID},
+		{"term", term},
+		{"index", fmt.Sprintf("%d", index)},
+		{"count", fmt.Sprintf("%d", count)},
 	}, &out, smapiCallOptions{}); err != nil {
 		return SMAPISearchResult{}, err
 	}
@@ -359,11 +353,11 @@ func (c *SMAPIClient) GetMetadata(ctx context.Context, id string, index, count i
 		Result smapiMediaList `xml:"getMetadataResult"`
 	}
 
-	if err := c.smapiCallInto(ctx, "getMetadata", map[string]string{
-		"id":        id,
-		"index":     fmt.Sprintf("%d", index),
-		"count":     fmt.Sprintf("%d", count),
-		"recursive": fmt.Sprintf("%d", boolToInt(recursive)),
+	if err := c.smapiCallInto(ctx, "getMetadata", []soapArg{
+		{"id", id},
+		{"index", fmt.Sprintf("%d", index)},
+		{"count", fmt.Sprintf("%d", count)},
+		{"recursive", fmt.Sprintf("%d", boolToInt(recursive))},
 	}, &out, smapiCallOptions{}); err != nil {
 		return SMAPIBrowseResult{}, err
 	}
@@ -383,16 +377,6 @@ func (c *SMAPIClient) searchCategories(ctx context.Context) (map[string]string, 
 	if c.searchPrefixMap != nil {
 		return c.searchPrefixMap, nil
 	}
-	// TuneIn is special-cased: no presentation map, but supports searches.
-	if strings.EqualFold(c.Service.Name, "TuneIn") {
-		c.searchPrefixMap = map[string]string{
-			"stations": "search:station",
-			"shows":    "search:show",
-			"hosts":    "search:host",
-		}
-		return c.searchPrefixMap, nil
-	}
-
 	pmapURI := strings.TrimSpace(c.Service.PresentationMapURI)
 	if pmapURI == "" && strings.TrimSpace(c.Service.ManifestURI) != "" {
 		u, err := fetchPresentationMapURIFromManifest(ctx, c.httpClient, c.Service.ManifestURI)
@@ -402,6 +386,10 @@ func (c *SMAPIClient) searchCategories(ctx context.Context) (map[string]string, 
 	}
 	if pmapURI == "" {
 		c.searchPrefixMap = map[string]string{}
+		// Older speakers list TuneIn without a presentation map.
+		if strings.EqualFold(c.Service.Name, "TuneIn") {
+			c.searchPrefixMap = map[string]string{"stations": "search:station", "podcasts": "search:show"}
+		}
 		return c.searchPrefixMap, nil
 	}
 
@@ -448,7 +436,12 @@ type smapiCallOptions struct {
 	AllowUnauthed bool
 }
 
-func (c *SMAPIClient) smapiCallInto(ctx context.Context, method string, args map[string]string, out any, opts smapiCallOptions) error {
+type soapArg struct {
+	name  string
+	value string
+}
+
+func (c *SMAPIClient) smapiCallInto(ctx context.Context, method string, args []soapArg, out any, opts smapiCallOptions) error {
 	raw, err := c.smapiCall(ctx, method, args, opts)
 	if err != nil {
 		return err
@@ -456,14 +449,29 @@ func (c *SMAPIClient) smapiCallInto(ctx context.Context, method string, args map
 	return xml.Unmarshal(raw, out)
 }
 
-func (c *SMAPIClient) smapiCall(ctx context.Context, method string, args map[string]string, opts smapiCallOptions) ([]byte, error) {
+func (c *SMAPIClient) smapiCall(ctx context.Context, method string, args []soapArg, opts smapiCallOptions) ([]byte, error) {
 	endpointURL := strings.TrimSpace(c.Service.SecureURI)
 	if endpointURL == "" {
 		return nil, errors.New("missing service SecureUri")
 	}
 
+	linkAuth := c.Service.Auth == MusicServiceAuthDeviceLink || c.Service.Auth == MusicServiceAuthAppLink
+	const authHint = "service not authenticated: run `sonos auth smapi begin`/`complete`"
 	for refreshed := false; ; refreshed = true {
-		resp, err := c.sendSMAPIRequest(ctx, endpointURL, method, args, opts.AllowUnauthed && !refreshed)
+		var pair *SMAPITokenPair
+		loadToken := linkAuth && (!opts.AllowUnauthed || refreshed)
+		if loadToken {
+			stored, ok, err := c.TokenStore.Load(c.Service.ID, c.HouseholdID)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				pair = &stored
+			} else if refreshed {
+				return nil, errors.New(authHint)
+			}
+		}
+		resp, err := c.sendSMAPIRequest(ctx, endpointURL, method, args, pair)
 		if err != nil {
 			return nil, err
 		}
@@ -476,6 +484,9 @@ func (c *SMAPIClient) smapiCall(ctx context.Context, method string, args map[str
 		fault, ok := parseSOAPFault(resp.body)
 		if !ok {
 			return nil, smapiHTTPError(resp.statusCode, resp.status, resp.body)
+		}
+		if loadToken && pair == nil {
+			return nil, fmt.Errorf("%s (%s: %s)", authHint, fault.FaultCode, fault.FaultString)
 		}
 		if refreshed {
 			return nil, fmt.Errorf("smapi fault after refresh: %s: %s", fault.FaultCode, fault.FaultString)
@@ -515,12 +526,8 @@ type smapiResponse struct {
 	body       []byte
 }
 
-func (c *SMAPIClient) sendSMAPIRequest(ctx context.Context, endpointURL, method string, args map[string]string, allowUnauthed bool) (smapiResponse, error) {
-	headerXML, err := c.buildCredentialsHeader(allowUnauthed)
-	if err != nil {
-		return smapiResponse{}, err
-	}
-	body := buildSMAPISOAPEnvelope(method, args, headerXML)
+func (c *SMAPIClient) sendSMAPIRequest(ctx context.Context, endpointURL, method string, args []soapArg, pair *SMAPITokenPair) (smapiResponse, error) {
+	body := buildSMAPISOAPEnvelope(method, args, c.buildCredentialsHeader(pair))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
 	if err != nil {
@@ -560,7 +567,7 @@ func smapiHTTPError(statusCode int, status string, raw []byte) error {
 	return fmt.Errorf("smapi soap http %s", status)
 }
 
-func (c *SMAPIClient) buildCredentialsHeader(allowUnauthed bool) (string, error) {
+func (c *SMAPIClient) buildCredentialsHeader(pair *SMAPITokenPair) string {
 	creds := strings.Builder{}
 	creds.WriteString(`<credentials xmlns="`)
 	creds.WriteString(xmlEscapeAttr(smapiNamespace))
@@ -573,14 +580,7 @@ func (c *SMAPIClient) buildCredentialsHeader(allowUnauthed bool) (string, error)
 	switch c.Service.Auth {
 	case MusicServiceAuthDeviceLink, MusicServiceAuthAppLink:
 		creds.WriteString(`<context></context>`)
-		if !allowUnauthed {
-			pair, ok, err := c.TokenStore.Load(c.Service.ID, c.HouseholdID)
-			if err != nil {
-				return "", err
-			}
-			if !ok {
-				return "", errors.New("service not authenticated: run `sonos auth smapi begin`/`complete`")
-			}
+		if pair != nil {
 			creds.WriteString(`<loginToken>`)
 			creds.WriteString(`<token>`)
 			creds.WriteString(xmlEscapeText(pair.AuthToken))
@@ -595,17 +595,13 @@ func (c *SMAPIClient) buildCredentialsHeader(allowUnauthed bool) (string, error)
 			creds.WriteString(`</householdId>`)
 			creds.WriteString(`</loginToken>`)
 		}
-	case MusicServiceAuthAnonymous, MusicServiceAuthUserID:
-		// No login token required.
-	default:
-		// Be conservative.
 	}
 
 	creds.WriteString(`</credentials>`)
-	return creds.String(), nil
+	return creds.String()
 }
 
-func buildSMAPISOAPEnvelope(method string, args map[string]string, soapHeader string) []byte {
+func buildSMAPISOAPEnvelope(method string, args []soapArg, soapHeader string) []byte {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0"?>`)
 	b.WriteString(`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">`)
@@ -620,7 +616,10 @@ func buildSMAPISOAPEnvelope(method string, args map[string]string, soapHeader st
 	b.WriteString(` xmlns="`)
 	b.WriteString(xmlEscapeAttr(smapiNamespace))
 	b.WriteString(`">`)
-	writeSOAPArgs(&b, args)
+	// Some SMAPI servers require arguments in WSDL order.
+	for _, arg := range args {
+		writeSOAPArg(&b, arg.name, arg.value)
+	}
 	b.WriteString(`</`)
 	b.WriteString(xmlEscapeTag(method))
 	b.WriteString(`>`)

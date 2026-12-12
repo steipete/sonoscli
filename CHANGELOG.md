@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- `favorites open` plays favorites that are radio folders, such as the Sonos Radio shortcuts "Trending Now" and "Discover Sonos Radio". It starts the first station; `--item N` picks another.
+- Sonos Radio can be searched without linking an account.
+
+### Changed
+- TuneIn search categories come from the service: `stations` and `podcasts`. The old `shows` and `hosts` never returned a result.
+
+### Fixed
+- TuneIn search finds stations again, and linking "TuneIn (New)" starts. Arguments were sent in alphabetical order, which these services ignore or reject.
+- `smapi search --open` and `smapi browse --open` play radio stations directly and leave the queue alone. `--enqueue` refuses a station instead of sending it to a queue that cannot hold it.
+
 ## [0.4.0] - 2026-12-11
 
 **Highlights:** Volume and mute finally act on the room you name, named commands answer in about a tenth of a second instead of two, YouTube plays again, and applying a scene no longer stops the music.

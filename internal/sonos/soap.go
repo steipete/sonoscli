@@ -89,15 +89,19 @@ func buildSOAPEnvelope(serviceURN, action string, args map[string]string) []byte
 
 func writeSOAPArgs(b *strings.Builder, args map[string]string) {
 	for _, key := range slices.Sorted(maps.Keys(args)) {
-		tag := xmlEscapeTag(key)
-		b.WriteString("<")
-		b.WriteString(tag)
-		b.WriteString(">")
-		b.WriteString(xmlEscapeText(args[key]))
-		b.WriteString("</")
-		b.WriteString(tag)
-		b.WriteString(">")
+		writeSOAPArg(b, key, args[key])
 	}
+}
+
+func writeSOAPArg(b *strings.Builder, name, value string) {
+	tag := xmlEscapeTag(name)
+	b.WriteString("<")
+	b.WriteString(tag)
+	b.WriteString(">")
+	b.WriteString(xmlEscapeText(value))
+	b.WriteString("</")
+	b.WriteString(tag)
+	b.WriteString(">")
 }
 
 func parseSOAPResponse(raw []byte) (map[string]string, error) {

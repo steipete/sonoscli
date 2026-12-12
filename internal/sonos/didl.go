@@ -17,6 +17,7 @@ type DIDLItem struct {
 	Album       string `json:"album,omitempty"`
 	AlbumArtURI string `json:"albumArtURI,omitempty"`
 	ResMD       string `json:"resMD,omitempty"`
+	serviceDesc string
 }
 
 func ParseDIDLItems(didlXML string) ([]DIDLItem, error) {
@@ -68,6 +69,15 @@ func parseDIDLItem(dec *xml.Decoder, start xml.StartElement) (DIDLItem, error) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			current = strings.ToLower(t.Name.Local)
+			if current == "desc" {
+				current = ""
+				for _, a := range t.Attr {
+					if a.Name.Local == "id" && a.Value == "cdudn" {
+						current = "cdudn"
+						break
+					}
+				}
+			}
 		case xml.EndElement:
 			if t.Name.Local == start.Name.Local {
 				return it, nil
@@ -97,6 +107,10 @@ func parseDIDLItem(dec *xml.Decoder, start xml.StartElement) (DIDLItem, error) {
 			case "class":
 				if it.Class == "" {
 					it.Class = val
+				}
+			case "cdudn":
+				if it.serviceDesc == "" {
+					it.serviceDesc = val
 				}
 			case "artist", "creator":
 				if it.Artist == "" {

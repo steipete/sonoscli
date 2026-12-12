@@ -15,7 +15,7 @@ permalink: /
 - **Group rooms** — join, unjoin, dissolve, party-mode, solo, group volume/mute.
 - **Manage the queue** — list, play a specific entry, remove, clear.
 - **Open Spotify links** without Spotify credentials (uses the Spotify service you already linked in the Sonos app).
-- **Search** linked services via Sonos SMAPI, or Spotify directly via Spotify Web API.
+- **Search** music services via Sonos SMAPI, or Spotify directly via Spotify Web API.
 - **Play web audio** — proxy YouTube, YouTube Music playlists, podcasts, radio streams, and other `yt-dlp` pages through a Sonos-safe local MP3 stream.
 - **Save scenes** — capture grouping + per-room volume/mute and re-apply later.
 - **Watch live events** — subscribe to AVTransport / RenderingControl and stream changes.

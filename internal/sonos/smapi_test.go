@@ -3,10 +3,12 @@ package sonos
 import (
 	"cmp"
 	"context"
+	"encoding/xml"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -54,6 +56,9 @@ func TestSMAPI_Search_Success(t *testing.T) {
 		}
 		b, _ := ioReadAllLimit(r.Body, 1<<20)
 		seenBody = string(b)
+		if !checkSMAPIArgOrder(t, w, b, "id", "term", "index", "count") {
+			return
+		}
 		w.Header().Set("Content-Type", `text/xml; charset="utf-8"`)
 		_, _ = w.Write([]byte(`<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
@@ -267,35 +272,86 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
 	}
 }
 
-func TestSMAPI_Search_RequiresAuth(t *testing.T) {
-	var calls int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&calls, 1)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
+func TestSMAPI_OptionalLoginToken(t *testing.T) {
+	loadErr := errors.New("token store unavailable")
+	const hint = "service not authenticated: run `sonos auth smapi begin`/`complete`"
+	for _, tc := range []struct {
+		name        string
+		auth        MusicServiceAuthType
+		linked      bool
+		loadErr     error
+		fault       string
+		wantMessage string
+	}{
+		{name: "unlinked DeviceLink success", auth: MusicServiceAuthDeviceLink},
+		{name: "unlinked AppLink success", auth: MusicServiceAuthAppLink},
+		{name: "unlinked DeviceLink fault", auth: MusicServiceAuthDeviceLink, fault: "authTokenExpired", wantMessage: hint},
+		{name: "unlinked AppLink fault", auth: MusicServiceAuthAppLink, fault: "Login token is required.", wantMessage: hint},
+		{name: "linked success", auth: MusicServiceAuthDeviceLink, linked: true},
+		{name: "linked fault", auth: MusicServiceAuthAppLink, linked: true, fault: "authTokenExpired", wantMessage: "smapi fault: s:Client:"},
+		{name: "store failure", auth: MusicServiceAuthDeviceLink, loadErr: loadErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				body, err := ioReadAllLimit(r.Body, 1<<20)
+				if err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if bytesHaveLogin := strings.Contains(string(body), "<loginToken>"); bytesHaveLogin != tc.linked {
+					t.Errorf("login token header present = %v, want %v", bytesHaveLogin, tc.linked)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				const start = `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>`
+				const end = `</s:Body></s:Envelope>`
+				if tc.fault != "" {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, start+`<s:Fault><faultcode>s:Client</faultcode><faultstring>`+tc.fault+`</faultstring></s:Fault>`+end)
+					return
+				}
+				_, _ = io.WriteString(w, start+`<searchResponse><searchResult><total>1</total></searchResult></searchResponse>`+end)
+			}))
+			t.Cleanup(srv.Close)
 
-	store := newMemTokenStore()
-	c := &SMAPIClient{
-		httpClient: srv.Client(),
-		Service: MusicServiceDescriptor{
-			ID:        "9",
-			Name:      "Spotify",
-			SecureURI: srv.URL,
-			Auth:      MusicServiceAuthDeviceLink,
-		},
-		HouseholdID:     "Sonos_ABC",
-		DeviceID:        "DEV",
-		TokenStore:      store,
-		searchPrefixMap: map[string]string{"tracks": "search:track"},
-	}
-
-	_, err := c.Search(context.Background(), "tracks", "x", 0, 10)
-	if err == nil || !strings.Contains(err.Error(), "not authenticated") {
-		t.Fatalf("expected auth error, got: %v", err)
-	}
-	if atomic.LoadInt32(&calls) != 0 {
-		t.Fatalf("expected no http calls, got %d", calls)
+			store := newMemTokenStore()
+			if tc.linked {
+				if err := store.Save("303", "Sonos_ABC", SMAPITokenPair{AuthToken: "stored-token", PrivateKey: "stored-key"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store.loadErr = tc.loadErr
+			c := &SMAPIClient{
+				httpClient: srv.Client(), Service: MusicServiceDescriptor{ID: "303", Auth: tc.auth, SecureURI: srv.URL},
+				HouseholdID: "Sonos_ABC", DeviceID: "DEV", TokenStore: store,
+				searchPrefixMap: map[string]string{"stations": "search:station"},
+			}
+			res, err := c.Search(t.Context(), "stations", "x", 0, 10)
+			if tc.loadErr != nil {
+				if !errors.Is(err, tc.loadErr) || calls.Load() != 0 {
+					t.Fatalf("Search: %v, requests: %d", err, calls.Load())
+				}
+				return
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("got %d requests, want 1", calls.Load())
+			}
+			if tc.fault == "" {
+				if err != nil || res.Total != 1 {
+					t.Fatalf("Search: %+v, %v", res, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantMessage) || !strings.Contains(err.Error(), tc.fault) {
+				t.Fatalf("Search: %v, want %q and %q", err, tc.wantMessage, tc.fault)
+			}
+			if tc.linked && strings.Contains(err.Error(), hint) {
+				t.Fatalf("linked service reported as not linked: %v", err)
+			}
+		})
 	}
 }
 
@@ -307,6 +363,9 @@ func TestSMAPI_GetMetadata_Success(t *testing.T) {
 		}
 		b, _ := ioReadAllLimit(r.Body, 1<<20)
 		seenBody = string(b)
+		if !checkSMAPIArgOrder(t, w, b, "id", "index", "count", "recursive") {
+			return
+		}
 		w.Header().Set("Content-Type", `text/xml; charset="utf-8"`)
 		_, _ = w.Write([]byte(`<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
@@ -372,4 +431,25 @@ func TestSMAPI_GetMetadata_Success(t *testing.T) {
 func ioReadAllLimit(r io.ReadCloser, limit int64) ([]byte, error) {
 	defer func() { _ = r.Close() }()
 	return io.ReadAll(io.LimitReader(r, limit))
+}
+
+func checkSMAPIArgOrder(t *testing.T, w http.ResponseWriter, body []byte, want ...string) bool {
+	t.Helper()
+	var request struct {
+		Args []struct{ XMLName xml.Name } `xml:",any"`
+	}
+	payload, err := extractSOAPBodyFirstChild(body)
+	if err == nil {
+		err = xml.Unmarshal(payload, &request)
+	}
+	var names []string
+	for _, arg := range request.Args {
+		names = append(names, arg.XMLName.Local)
+	}
+	if err != nil || !slices.Equal(names, want) {
+		t.Errorf("SMAPI arguments = %v, want %v (decode error: %v)", names, want, err)
+		w.WriteHeader(http.StatusBadRequest)
+		return false
+	}
+	return true
 }

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 type favoritesClient interface {
 	ListFavorites(ctx context.Context, start, count int) (sonos.FavoritesPage, error)
 	PlayFavorite(ctx context.Context, favorite sonos.DIDLItem) error
+	PlayFavoriteFolder(ctx context.Context, folder sonos.FavoriteFolder, station int, store sonos.SMAPITokenStore) (sonos.FavoriteFolderSelection, error)
 }
 
 var newFavoritesClient = func(ctx context.Context, flags *rootFlags) (favoritesClient, error) {
@@ -72,6 +74,7 @@ func newFavoritesListCmd(flags *rootFlags) *cobra.Command {
 
 func newFavoritesOpenCmd(flags *rootFlags) *cobra.Command {
 	var index int
+	var item int
 
 	cmd := &cobra.Command{
 		Use:          "open [title]",
@@ -90,6 +93,9 @@ func newFavoritesOpenCmd(flags *rootFlags) *cobra.Command {
 			if index <= 0 && title == "" {
 				return errors.New("provide --index or a title")
 			}
+			if item < 1 {
+				return errors.New("--item must be at least 1")
+			}
 
 			c, err := newFavoritesClient(cmd.Context(), flags)
 			if err != nil {
@@ -104,10 +110,7 @@ func newFavoritesOpenCmd(flags *rootFlags) *cobra.Command {
 				if len(page.Items) == 0 {
 					return errors.New("favorite index out of range: " + strconv.Itoa(index))
 				}
-				if err := c.PlayFavorite(cmd.Context(), page.Items[0].Item); err != nil {
-					return err
-				}
-				return writeOK(cmd, flags, "favorites.open", map[string]any{"favorite": page.Items[0]})
+				return openFavorite(cmd, flags, c, page.Items[0], item)
 			}
 
 			// Search pages until we find a matching title.
@@ -120,10 +123,7 @@ func newFavoritesOpenCmd(flags *rootFlags) *cobra.Command {
 				}
 				for _, it := range page.Items {
 					if strings.EqualFold(it.Item.Title, title) {
-						if err := c.PlayFavorite(cmd.Context(), it.Item); err != nil {
-							return err
-						}
-						return writeOK(cmd, flags, "favorites.open", map[string]any{"favorite": it})
+						return openFavorite(cmd, flags, c, it, item)
 					}
 				}
 				start += page.NumberReturned
@@ -137,5 +137,42 @@ func newFavoritesOpenCmd(flags *rootFlags) *cobra.Command {
 	}
 
 	cmd.Flags().IntVar(&index, "index", 0, "1-based favorite index from `sonos favorites list`")
+	cmd.Flags().IntVar(&item, "item", 1, "1-based station index within a favorite folder")
 	return cmd
+}
+
+func openFavorite(cmd *cobra.Command, flags *rootFlags, c favoritesClient, favorite sonos.FavoriteItem, item int) error {
+	ctx := cmd.Context()
+	folder, isFolder := sonos.ParseFavoriteFolder(favorite.Item)
+	if !isFolder {
+		if cmd.Flags().Changed("item") {
+			return fmt.Errorf("--item requires a folder favorite, but %q is not a folder", favorite.Item.Title)
+		}
+		if err := c.PlayFavorite(ctx, favorite.Item); err != nil {
+			return err
+		}
+		return writeOK(cmd, flags, "favorites.open", map[string]any{"favorite": favorite})
+	}
+
+	store, err := newSMAPITokenStore()
+	if err != nil {
+		return err
+	}
+	selected, err := c.PlayFavoriteFolder(ctx, folder, item, store)
+	if err != nil {
+		return fmt.Errorf("favorite %q: %w", favorite.Item.Title, err)
+	}
+	if !isJSON(flags) && !isTSV(flags) {
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Playing %q (%d of %d in %q)\n", selected.Item.Title, item, selected.Total, favorite.Item.Title)
+		return err
+	}
+	return writeOK(cmd, flags, "favorites.open", map[string]any{
+		"favorite": favorite,
+		"selected": selected.Item,
+		"folder": map[string]any{
+			"id":      folder.ID,
+			"service": selected.Service,
+			"total":   selected.Total,
+		},
+	})
 }

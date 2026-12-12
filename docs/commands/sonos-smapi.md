@@ -1,11 +1,11 @@
 ---
 title: sonos smapi
-description: Browse and search any music service linked in your Sonos app via the SMAPI protocol.
+description: Browse and search Sonos music services via the SMAPI protocol.
 ---
 
 # `sonos smapi`
 
-SMAPI (Sonos Music API) is the same protocol the Sonos app uses to browse and search music services — Spotify, Apple Music, TuneIn, Mixcloud, and friends. No third-party app credentials are needed, but some services require local SMAPI auth before search or playback works.
+SMAPI (Sonos Music API) is the protocol the Sonos app uses to browse and search music services. Sonos Radio can be searched without account linking. It publishes no top-level list, so `browse` needs a folder ID there, for example the one in the JSON output of `sonos favorites open`. Some services, such as Spotify, require local SMAPI authentication.
 
 ```
 sonos smapi services
@@ -39,11 +39,12 @@ sonos smapi categories --service "Spotify"
 
 ## `sonos smapi search`
 
-Searches a linked service.
+Searches a music service. Run `sonos smapi categories --service "<Service>"` to see its search categories. TuneIn publishes `stations` and `podcasts`.
 
 ```bash
 sonos smapi search --service "Spotify" --category tracks "miles davis"
 sonos smapi search --service "Spotify" --category albums --limit 25 "kind of blue"
+sonos smapi search --service "TuneIn" --category stations "BBC Radio"
 
 # Pick a result and play it
 sonos smapi search --service "Spotify" --category tracks "miles davis" \
@@ -81,7 +82,7 @@ sonos smapi browse --service "Spotify" --id root --recursive
 
 ## Playback compatibility
 
-For Spotify results, `sonoscli` uses the dedicated Spotify queue URI forms. For other SMAPI services, `--open` and `--enqueue` use the generic Sonos queue path with SoCo-compatible metadata. This is required by some AppLink services, including QQ Music and NetEase Cloud Music.
+Use `--open` to play radio stations directly. Radio playback leaves the queue untouched. Spotify results use dedicated Spotify queue URIs. Other queueable results use the generic Sonos queue path with SoCo-compatible metadata.
 
 ## Authenticating a service
 

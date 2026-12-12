@@ -98,7 +98,7 @@ type smapiTokenFileFormat struct {
 
 func (s *FileSMAPITokenStore) readAll() (smapiTokenFileFormat, error) {
 	var ff smapiTokenFileFormat
-	if err := jsonfile.Read(s.path, &ff, 0); err != nil {
+	if err := jsonfile.Read(s.path, &ff); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return smapiTokenFileFormat{Version: 1, Tokens: map[string]SMAPITokenPair{}}, nil
 		}
@@ -114,7 +114,7 @@ func (s *FileSMAPITokenStore) readAll() (smapiTokenFileFormat, error) {
 }
 
 func (s *FileSMAPITokenStore) writeAll(ff smapiTokenFileFormat) error {
-	return jsonfile.Write(s.path, ff, "  ")
+	return jsonfile.Write(s.path, ff)
 }
 
 func smapiTokenKey(serviceID, householdID string) string {

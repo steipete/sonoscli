@@ -1,31 +1,17 @@
+// Package jsonfile stores small JSON documents that several processes may write.
 package jsonfile
 
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 )
 
-// Read decodes one JSON file. A zero limit allows any file size.
-func Read(path string, value any, limit int64) error {
-	f, err := os.Open(path) //nolint:gosec // Callers supply the path to their local JSON store.
+func Read(path string, value any) error {
+	raw, err := os.ReadFile(path) //nolint:gosec // Callers supply the path to their local JSON store.
 	if err != nil {
 		return err
-	}
-	defer func() { _ = f.Close() }()
-
-	var reader io.Reader = f
-	if limit > 0 {
-		reader = io.LimitReader(f, limit+1)
-	}
-	raw, err := io.ReadAll(reader)
-	if err != nil {
-		return err
-	}
-	if limit > 0 && int64(len(raw)) > limit {
-		return fmt.Errorf("read %q: JSON file exceeds %d bytes", path, limit)
 	}
 	if err := json.Unmarshal(raw, value); err != nil {
 		return fmt.Errorf("parse %q: %w", path, err)
@@ -33,15 +19,9 @@ func Read(path string, value any, limit int64) error {
 	return nil
 }
 
-// Write atomically replaces a JSON file. An empty indent writes compact JSON.
-func Write(path string, value any, indent string) error {
-	var raw []byte
-	var err error
-	if indent == "" {
-		raw, err = json.Marshal(value)
-	} else {
-		raw, err = json.MarshalIndent(value, "", indent)
-	}
+// Write replaces the file atomically and keeps it private to the user.
+func Write(path string, value any) error {
+	raw, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode %q: %w", path, err)
 	}
@@ -50,12 +30,11 @@ func Write(path string, value any, indent string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".json-*")
+	f, err := os.CreateTemp(dir, ".json-*") // created with mode 0600
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
+	defer func() { _ = os.Remove(f.Name()) }()
 
 	if _, err := f.Write(raw); err != nil {
 		_ = f.Close()
@@ -64,5 +43,5 @@ func Write(path string, value any, indent string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return os.Rename(f.Name(), path)
 }

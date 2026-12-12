@@ -23,7 +23,7 @@ func readNameCompletionCacheFile() (nameCompletionCacheFile, bool) {
 	}
 
 	var cache nameCompletionCacheFile
-	if err := jsonfile.Read(path, &cache, 64*1024); err != nil {
+	if err := jsonfile.Read(path, &cache); err != nil {
 		return nameCompletionCacheFile{}, false
 	}
 	if cache.UpdatedAt.IsZero() || len(cache.Names) == 0 {
@@ -53,7 +53,7 @@ func storeNameCompletions(now time.Time, names []string) error {
 		return err
 	}
 
-	return jsonfile.Write(path, nameCompletionCacheFile{UpdatedAt: now, Names: names}, "")
+	return jsonfile.Write(path, nameCompletionCacheFile{UpdatedAt: now, Names: names})
 }
 
 func nameCompletionCachePath() (string, error) {

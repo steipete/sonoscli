@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"context"
 	"errors"
-	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -35,29 +33,15 @@ func newStreamDaemonServeCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("--config is required")
 			}
 			var cfg streamproxy.ServerConfig
-			if err := jsonfile.Read(configPath, &cfg, 0); err != nil {
+			if err := jsonfile.Read(configPath, &cfg); err != nil {
 				return err
 			}
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			serveCtx, cancel := streamDaemonContext(ctx, os.Stdin)
-			defer cancel()
-			return streamproxy.NewServer(cfg).Serve(serveCtx)
+			return streamproxy.NewServer(cfg).Serve(ctx)
 		},
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to stream proxy config JSON")
 	return cmd
-}
-
-func streamDaemonContext(parent context.Context, control io.Reader) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(parent)
-	go func() {
-		var request [1]byte
-		// EOF is the normal foreground exit after a successful handoff.
-		if n, _ := control.Read(request[:]); n > 0 {
-			cancel()
-		}
-	}()
-	return ctx, cancel
 }

@@ -95,7 +95,7 @@ type fileFormat struct {
 
 func (s *FileStore) readAll() (map[string]Scene, error) {
 	var ff fileFormat
-	if err := jsonfile.Read(s.path, &ff, 0); err != nil {
+	if err := jsonfile.Read(s.path, &ff); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return map[string]Scene{}, nil
 		}
@@ -108,5 +108,5 @@ func (s *FileStore) readAll() (map[string]Scene, error) {
 }
 
 func (s *FileStore) writeAll(data map[string]Scene) error {
-	return jsonfile.Write(s.path, fileFormat{Scenes: data}, "  ")
+	return jsonfile.Write(s.path, fileFormat{Scenes: data})
 }

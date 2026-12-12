@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -231,35 +232,29 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 	}
 	defer func() { _ = logFile.Close() }()
 
-	control, stopRequest, err := os.Pipe()
-	if err != nil {
-		return streamDaemonInfo{}, err
-	}
-	defer func() { _ = control.Close() }()
-	proc.Stdin = control
 	proc.Stdout = logFile
 	proc.Stderr = logFile
 	detachProcess(proc)
 	if err := proc.Start(); err != nil {
-		_ = stopRequest.Close()
 		return streamDaemonInfo{}, err
 	}
 	procExited := make(chan error, 1)
 	reaped := make(chan struct{})
 	go func() {
 		procExited <- proc.Wait()
-		_ = stopRequest.Close()
 		close(reaped)
 	}()
 	stop := func() {
-		_, _ = stopRequest.Write([]byte{1})
-		_ = stopRequest.Close()
-		select {
-		case <-reaped:
-		case <-time.After(time.Second):
-			_ = proc.Process.Kill()
-			<-reaped
+		// SIGTERM lets the daemon end its ffmpeg and yt-dlp processes. Windows can only kill.
+		if proc.Process.Signal(syscall.SIGTERM) == nil {
+			select {
+			case <-reaped:
+				return
+			case <-time.After(3 * time.Second):
+			}
 		}
+		_ = proc.Process.Kill()
+		<-reaped
 	}
 
 	healthURL, err := streamProxyHealthURL(publicURL, cfg.HealthToken)

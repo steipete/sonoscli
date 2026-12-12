@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/jsonfile"
@@ -155,7 +154,7 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		return exec.Command("/bin/cat"), nil
+		return exec.Command("/bin/sleep", "30"), nil
 	}
 
 	type launchResult struct {
@@ -180,7 +179,7 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 		case path := <-paths:
 			seenPaths[path] = true
 			var cfg streamproxy.ServerConfig
-			if err := jsonfile.Read(path, &cfg, 0); err != nil {
+			if err := jsonfile.Read(path, &cfg); err != nil {
 				t.Errorf("read daemon config: %v", err)
 			}
 			seenSources[cfg.Source.URL] = true
@@ -194,7 +193,11 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 		if result.err != nil {
 			t.Errorf("launch daemon: %v", result.err)
 		} else {
-			defer result.daemon.stop()
+			stopping := time.Now()
+			result.daemon.stop() // returns once the process is gone
+			if elapsed := time.Since(stopping); elapsed > 2*time.Second {
+				t.Errorf("daemon ignored SIGTERM and was killed after %s", elapsed)
+			}
 		}
 	}
 	if len(seenPaths) != len(sources) || !seenSources[sources[0]] || !seenSources[sources[1]] {
@@ -221,19 +224,6 @@ func assertOnlyStreamDaemonLog(t *testing.T, dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "streamd.log" {
 		t.Errorf("files after launch = %v, %v, want only streamd.log", entries, err)
-	}
-}
-
-func TestStreamDaemonControlCancelsOnlyOnStopRequest(t *testing.T) {
-	for _, input := range []string{"", "\x01"} {
-		synctest.Test(t, func(t *testing.T) {
-			ctx, cancel := streamDaemonContext(t.Context(), strings.NewReader(input))
-			defer cancel()
-			synctest.Wait()
-			if (ctx.Err() != nil) != (input != "") {
-				t.Errorf("control input %q canceled context: %v", input, ctx.Err())
-			}
-		})
 	}
 }
 

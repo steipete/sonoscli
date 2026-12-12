@@ -86,7 +86,7 @@ type fileFormat struct {
 
 func (s *FileStore) Load() (Config, error) {
 	var ff fileFormat
-	if err := jsonfile.Read(s.path, &ff, 0); err != nil {
+	if err := jsonfile.Read(s.path, &ff); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Config{}.Normalize(), nil
 		}
@@ -96,5 +96,5 @@ func (s *FileStore) Load() (Config, error) {
 }
 
 func (s *FileStore) Save(cfg Config) error {
-	return jsonfile.Write(s.path, fileFormat{Version: 1, Config: cfg.Normalize()}, "  ")
+	return jsonfile.Write(s.path, fileFormat{Version: 1, Config: cfg.Normalize()})
 }

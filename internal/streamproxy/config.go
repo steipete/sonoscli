@@ -78,11 +78,7 @@ func (cfg ServerConfig) MultiTrack() bool {
 }
 
 func (cfg ServerConfig) incompletePlaylistIdleTimeout() time.Duration {
-	timeout := cfg.IdleTimeout * 5
-	if timeout < DefaultIncompletePlaylistIdleTimeout {
-		timeout = DefaultIncompletePlaylistIdleTimeout
-	}
-	return timeout
+	return max(cfg.IdleTimeout*5, DefaultIncompletePlaylistIdleTimeout)
 }
 
 func NewHealthToken() (string, error) {

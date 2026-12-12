@@ -148,9 +148,9 @@ func TestTopologyWithOwnGroups(t *testing.T) {
 		},
 		{"chain", standalone, []Topology{aJoinedB, bJoinedC}, ownView(b, ownGroup("c", c, a, b, c))},
 		{
-			"chain through a nonresponding room", ownView(c, ag, ownGroup("c", c, b, c)),
+			"own word beats hearsay about a silent coordinator", ownView(c, ag, ownGroup("c", c, b, c)),
 			[]Topology{aJoinedB},
-			ownView(c, ownGroup("c", c, a, b, c)),
+			ownView(c, ownGroup("", b, a, b), cg),
 		},
 		{
 			"cycle", grouped,
@@ -186,14 +186,12 @@ func TestTopologyWithOwnGroups(t *testing.T) {
 			if reflect.DeepEqual(tt.want, tt.base) && !reflect.DeepEqual(got, tt.base) {
 				t.Fatalf("no-op changed the base: %+v", got)
 			}
-			got.ownGroups = nil
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("WithOwnGroups = %+v, want %+v", got, tt.want)
 			}
 			reversed := slices.Clone(tt.views)
 			slices.Reverse(reversed)
 			got = tt.base.WithOwnGroups(reversed)
-			got.ownGroups = nil
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("WithOwnGroups reversed = %+v, want %+v", got, tt.want)
 			}
@@ -211,11 +209,10 @@ func TestTopologyWithOwnGroupsKeepsLinksForFollowUp(t *testing.T) {
 	base := ownView(c, ownGroup("c", c, a, b, c))
 	first := base.WithOwnGroups([]Topology{ownView(a, ownGroup("b", b, a, b))})
 	group, ok := first.GroupForIP(a.IP)
-	if !ok || group.Coordinator != base.Groups[0].Coordinator {
-		t.Fatalf("first reply grouped A under %+v, want C", group.Coordinator)
+	if !ok || group.Coordinator.IP != b.IP {
+		t.Fatalf("first reply grouped A under %+v, want B as A says itself", group.Coordinator)
 	}
 	final := first.WithOwnGroups([]Topology{ownView(b, ownGroup("b", b, a, b))})
-	final.ownGroups = nil
 	want := ownView(c, ownGroup("b", b, a, b), ownGroup("c", c, c))
 	if !reflect.DeepEqual(final, want) {
 		t.Fatalf("WithOwnGroups after follow-up = %+v, want %+v", final, want)

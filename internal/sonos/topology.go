@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -29,15 +28,7 @@ type Topology struct {
 	Groups      []Group           `json:"groups"`
 	ByIP        map[string]Member `json:"-"`
 	ResponderIP string            `json:"-"`
-	ownGroups   *ownGroupState
 }
-
-type ownGroupState struct {
-	base    Topology
-	reports map[string]ownGroupReport
-}
-
-type ownGroupReport struct{ coordinator, id string }
 
 func (c *Client) GetTopology(ctx context.Context) (Topology, error) {
 	resp, err := c.soapCall(ctx, controlZoneGroupTopology, urnZoneGroupTopology, "GetZoneGroupState", nil)
@@ -224,21 +215,12 @@ func (t Topology) GroupForIP(ip string) (Group, bool) {
 }
 
 // WithOwnGroups updates each visible room's group from that room's own reply.
+// After a join or leave, other speakers can report the old group for several seconds.
 func (t Topology) WithOwnGroups(views []Topology) Topology {
-	if len(views) == 0 {
-		return t
-	}
-	// A follow-up reply can change an intermediate coordinator in a resolved chain.
-	base := t
-	reports := make(map[string]ownGroupReport)
-	if t.ownGroups != nil {
-		base = t.ownGroups.base
-		reports = maps.Clone(t.ownGroups.reports)
-	}
 	members := make(map[string]Member)
 	ids := make(map[string]string)
 	coordinators := make(map[string]string)
-	for _, g := range base.Groups {
+	for _, g := range t.Groups {
 		ids[g.Coordinator.IP] = g.ID
 		for _, m := range g.Members {
 			members[m.IP] = m
@@ -248,30 +230,34 @@ func (t Topology) WithOwnGroups(views []Topology) Topology {
 		}
 	}
 
-	for _, view := range views {
-		ip := view.ResponderIP
-		if !members[ip].IsVisible || !authoritative(view) {
-			continue
-		}
-		g, _ := view.GroupForIP(ip)
-		coord := g.Coordinator.IP
-		if !members[coord].IsVisible {
-			continue
-		}
-		reports[ip] = ownGroupReport{coordinator: coord, id: g.ID}
-	}
 	updated := false
-	for ip, report := range reports {
-		coord := report.coordinator
+	assign := func(ip, coord string) {
 		updated = updated || coordinators[ip] != coord
 		coordinators[ip] = coord
-		if ip == coord && report.id != "" {
-			updated = updated || ids[ip] != report.id
-			ids[ip] = report.id
+	}
+	answered := make(map[string]bool)
+	for _, view := range views {
+		ip := view.ResponderIP
+		own, _ := view.GroupForIP(ip)
+		coord := own.Coordinator.IP
+		if !authoritative(view) || !members[ip].IsVisible || !members[coord].IsVisible {
+			continue
+		}
+		answered[ip] = true
+		assign(ip, coord)
+		if ip == coord && own.ID != "" {
+			updated = updated || ids[ip] != own.ID
+			ids[ip] = own.ID
+		}
+	}
+	for ip := range answered {
+		// A room's own word about its coordinator beats hearsay about that coordinator.
+		if coord := coordinators[ip]; !answered[coord] {
+			assign(coord, coord)
 		}
 	}
 	if !updated {
-		return base
+		return t
 	}
 
 	resolved := make(map[string]string, len(coordinators))
@@ -281,8 +267,7 @@ func (t Topology) WithOwnGroups(views []Topology) Topology {
 
 	out := Topology{ByIP: make(map[string]Member, len(members)), ResponderIP: t.ResponderIP}
 	groupIndex := make(map[string]int)
-	changed := false
-	for _, g := range base.Groups {
+	for _, g := range t.Groups {
 		baseCoordinator := g.Coordinator.IP
 		rooms := make(map[string]Member)
 		for _, m := range g.Members {
@@ -300,7 +285,6 @@ func (t Topology) WithOwnGroups(views []Topology) Topology {
 					coord = next
 				}
 			}
-			changed = changed || coord != baseCoordinator || ids[coord] != g.ID
 			i, ok := groupIndex[coord]
 			if !ok {
 				i = len(out.Groups)
@@ -314,10 +298,6 @@ func (t Topology) WithOwnGroups(views []Topology) Topology {
 			out.ByIP[m.IP] = m
 		}
 	}
-	if !changed {
-		out = base
-	}
-	out.ownGroups = &ownGroupState{base: base, reports: reports}
 	return out
 }
 

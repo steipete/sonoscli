@@ -3,9 +3,31 @@ package ytdlp
 import (
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestResolveReturnsOriginalInfoJSON(t *testing.T) {
+	t.Parallel()
+
+	output := "{ \"url\": \"https://example.com/audio\", \"extra\": true }\n"
+	path := writeFakeExecutable(t, "#!/bin/sh\nprintf '%s' '"+output+"'\n")
+	stream, err := (Runner{Path: path}).Resolve(t.Context(), "https://example.com/video")
+	if err != nil || stream.URL != "https://example.com/audio" || string(stream.InfoJSON) != output {
+		t.Fatalf("Resolve = %+v, %v", stream, err)
+	}
+}
+
+func TestDownloadUsesInfoFileWithoutURL(t *testing.T) {
+	t.Parallel()
+
+	cmd := (Runner{Format: "140", FFmpegPath: "/opt/ffmpeg"}).Download(t.Context(), "https://example.com/video", "saved info.json")
+	want := []string{DefaultPath, "--no-warnings", "--no-playlist", "-f", "140", "--quiet", "-o", "-", "--ffmpeg-location", "/opt/ffmpeg", "--load-info-json", "saved info.json"}
+	if !slices.Equal(cmd.Args, want) {
+		t.Fatalf("download args = %q, want %q", cmd.Args, want)
+	}
+}
 
 func TestResolveRejectsInvalidOutput(t *testing.T) {
 	t.Parallel()

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 const (
@@ -16,8 +17,9 @@ const (
 )
 
 type Runner struct {
-	Path   string
-	Format string
+	Path       string
+	Format     string
+	FFmpegPath string // used by yt-dlp for some live streams; optional
 }
 
 type Stream struct {
@@ -28,10 +30,14 @@ type Stream struct {
 	FormatID   string `json:"format_id"`
 	Ext        string `json:"ext"`
 	ACodec     string `json:"acodec"`
+	InfoJSON   []byte `json:"-"`
 }
 
 func (r Runner) Resolve(ctx context.Context, rawURL string) (Stream, error) {
-	output, err := run(r.mediaCommand(ctx, rawURL, "-j"))
+	cmd := r.mediaCommand(ctx, rawURL, "-j")
+	// A wrapper's child can retain stdout or stderr after cancellation.
+	cmd.WaitDelay = 250 * time.Millisecond
+	output, err := run(cmd)
 	if err != nil {
 		return Stream{}, err
 	}
@@ -43,11 +49,23 @@ func (r Runner) Resolve(ctx context.Context, rawURL string) (Stream, error) {
 	if strings.TrimSpace(stream.URL) == "" {
 		return Stream{}, fmt.Errorf("yt-dlp did not return a playable stream url")
 	}
+	stream.InfoJSON = output
 	return stream, nil
 }
 
-func (r Runner) Download(ctx context.Context, rawURL string) *exec.Cmd {
-	return r.mediaCommand(ctx, rawURL, "--quiet", "-o", "-")
+// Download returns a command that writes the media to stdout. Canceling ctx also
+// ends the ffmpeg process yt-dlp starts for some live streams.
+func (r Runner) Download(ctx context.Context, rawURL, infoPath string) *exec.Cmd {
+	args := []string{"--quiet", "-o", "-"}
+	if r.FFmpegPath != "" {
+		args = append(args, "--ffmpeg-location", r.FFmpegPath)
+	}
+	if infoPath != "" {
+		rawURL, args = "", append(args, "--load-info-json", infoPath)
+	}
+	cmd := r.mediaCommand(ctx, rawURL, args...)
+	cancelProcessGroup(cmd)
+	return cmd
 }
 
 func (r Runner) mediaCommand(ctx context.Context, rawURL string, args ...string) *exec.Cmd {
@@ -64,7 +82,9 @@ func (r Runner) command(ctx context.Context, rawURL string, args ...string) *exe
 		path = DefaultPath
 	}
 	args = append([]string{"--no-warnings"}, args...)
-	args = append(args, "--", rawURL)
+	if rawURL != "" {
+		args = append(args, "--", rawURL)
+	}
 	return exec.CommandContext(ctx, path, args...) //nolint:gosec // Executable is configured by the CLI and the URL follows the option terminator.
 }
 

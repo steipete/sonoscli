@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,8 +25,13 @@ import (
 )
 
 type playURLTarget struct {
-	client sourceClient
+	client playURLClient
 	ip     string
+}
+
+type playURLClient interface {
+	sourceClient
+	GetTransportInfo(context.Context) (sonos.TransportInfo, error)
 }
 
 type streamDaemonInfo struct {
@@ -32,6 +39,7 @@ type streamDaemonInfo struct {
 	PublicURL string
 	LogPath   string
 	stop      func()
+	health    func(context.Context) string
 }
 
 var newPlayURLTarget = func(ctx context.Context, flags *rootFlags) (playURLTarget, error) {
@@ -56,14 +64,7 @@ var streamDaemonCommand = func(configPath string) (*exec.Cmd, error) {
 }
 
 func newPlayURLCmd(flags *rootFlags) *cobra.Command {
-	var resolverMode string
-	var ytDLPPath string
-	var ffmpegPath string
-	var mediaFormat string
-	var title string
-	var provider string
-	var bitrate string
-	var port int
+	var opts singleStreamOptions
 	var playlistMode bool
 	var noPlaylist bool
 	var playlistLimit int
@@ -89,112 +90,179 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 			runAsPlaylist := playlistMode || (!noPlaylist && looksLikePlaylistURL(rawURL))
 			if runAsPlaylist {
 				return runPlayURLPlaylist(cmd, flags, rawURL, playlistRunOptions{
-					YTDLPPath:   ytDLPPath,
-					FFmpegPath:  ffmpegPath,
-					MediaFormat: mediaFormat,
-					Bitrate:     bitrate,
-					Port:        port,
+					YTDLPPath:   opts.ytDLPPath,
+					FFmpegPath:  opts.ffmpegPath,
+					MediaFormat: opts.mediaFormat,
+					Bitrate:     opts.bitrate,
+					Port:        opts.port,
 					Limit:       playlistLimit,
 				})
 			}
 
-			resolver := streamproxy.Resolver{YTDLPPath: ytDLPPath, Format: mediaFormat}
-			src, err := resolver.Resolve(cmd.Context(), rawURL, resolverMode)
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(title) != "" {
-				src.Title = strings.TrimSpace(title)
-			}
-			if strings.TrimSpace(provider) != "" {
-				src.Provider = strings.TrimSpace(provider)
-			}
-
-			target, err := newPlayURLTarget(cmd.Context(), flags)
-			if err != nil {
-				return err
-			}
-
-			localIP, err := chooseLocalIP(target.ip)
-			if err != nil {
-				return err
-			}
-			listenPort := port
-			if listenPort == 0 {
-				listenPort, err = freeTCPPort()
-				if err != nil {
-					return err
-				}
-			}
-
-			proxyPath := "/Sonos%20CLI.mp3"
-			publicURL := fmt.Sprintf("http://%s:%d%s", localIP, listenPort, proxyPath)
-			cfg := streamproxy.ServerConfig{
-				Source:      src,
-				Addr:        fmt.Sprintf("0.0.0.0:%d", listenPort),
-				Path:        proxyPath,
-				YTDLPPath:   ytDLPPath,
-				FFmpegPath:  ffmpegPath,
-				Format:      mediaFormat,
-				Bitrate:     bitrate,
-				IdleTimeout: 20 * time.Second,
-			}
-			daemon, err := launchStreamDaemon(cmd.Context(), cfg, publicURL)
-			if err != nil {
-				return err
-			}
-			playing := false
-			defer func() {
-				if !playing {
-					daemon.stop()
-				}
-			}()
-
-			meta := sonos.BuildStreamProxyMeta(src.DisplayTitle(), src.DisplayProvider())
-			uri := publicURL
-			if err := target.client.SetAVTransportURI(cmd.Context(), uri, meta); err != nil {
-				return err
-			}
-			if err := target.client.Play(cmd.Context()); err != nil {
-				return err
-			}
-			playing = true
-
-			return writeOK(cmd, flags, "play-url", map[string]any{
-				"title":     src.DisplayTitle(),
-				"provider":  src.DisplayProvider(),
-				"sourceUrl": rawURL,
-				"publicUrl": daemon.PublicURL,
-				"uri":       uri,
-				"pid":       daemon.PID,
-				"logPath":   daemon.LogPath,
-				"useYTDLP":  src.UseYTDLP,
-			})
+			return runSingleStream(cmd, flags, rawURL, "play-url", opts)
 		},
 	}
 
-	cmd.Flags().StringVar(&resolverMode, "resolver", "auto", "Resolver mode: auto|direct|yt-dlp")
-	cmd.Flags().StringVar(&ytDLPPath, "yt-dlp", ytdlp.DefaultPath, "Path to yt-dlp")
-	cmd.Flags().StringVar(&ffmpegPath, "ffmpeg", "ffmpeg", "Path to ffmpeg")
-	cmd.Flags().StringVar(&mediaFormat, "media-format", ytdlp.DefaultFormat, "yt-dlp media format selector")
-	cmd.Flags().StringVar(&title, "title", "", "Override display title")
-	cmd.Flags().StringVar(&provider, "provider", "", "Override provider/source label")
-	cmd.Flags().StringVar(&bitrate, "bitrate", "192k", "MP3 proxy bitrate")
+	cmd.Flags().StringVar(&opts.resolverMode, "resolver", "auto", "Resolver mode: auto|direct|yt-dlp")
+	cmd.Flags().StringVar(&opts.ytDLPPath, "yt-dlp", ytdlp.DefaultPath, "Path to yt-dlp")
+	cmd.Flags().StringVar(&opts.ffmpegPath, "ffmpeg", streamproxy.DefaultFFmpegPath, "Path to ffmpeg")
+	cmd.Flags().StringVar(&opts.mediaFormat, "media-format", ytdlp.DefaultFormat, "yt-dlp media format selector")
+	cmd.Flags().StringVar(&opts.title, "title", "", "Override display title")
+	cmd.Flags().StringVar(&opts.provider, "provider", "", "Override provider/source label")
+	cmd.Flags().StringVar(&opts.bitrate, "bitrate", streamproxy.DefaultBitrate, "MP3 proxy bitrate")
 	cmd.Flags().BoolVar(&playlistMode, "playlist", false, "Force playlist mode (enumerate every track and enqueue)")
 	cmd.Flags().BoolVar(&noPlaylist, "no-playlist", false, "Force single-track mode for playlist URLs")
 	cmd.Flags().IntVar(&playlistLimit, "playlist-limit", 0, "Maximum number of items to enqueue when in playlist mode (0 = no limit)")
-	cmd.Flags().IntVar(&port, "port", 0, "Local proxy port (default: random free port)")
+	cmd.Flags().IntVar(&opts.port, "port", 0, "Local proxy port (default: random free port)")
 	return cmd
 }
 
-func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
-	token, err := streamproxy.NewHealthToken()
-	if err != nil {
-		return streamDaemonInfo{}, err
-	}
-	cfg.HealthToken = token
+type singleStreamOptions struct {
+	resolverMode string
+	ytDLPPath    string
+	ffmpegPath   string
+	mediaFormat  string
+	title        string
+	provider     string
+	bitrate      string
+	port         int
+}
 
-	cfg, err = cfg.Normalize(ctx)
+func runSingleStream(cmd *cobra.Command, flags *rootFlags, rawURL, action string, opts singleStreamOptions) error {
+	ctx := cmd.Context()
+	resolver := streamproxy.Resolver{YTDLPPath: opts.ytDLPPath, Format: opts.mediaFormat}
+	src, err := resolver.Resolve(ctx, rawURL, opts.resolverMode)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(opts.title) != "" {
+		src.Title = strings.TrimSpace(opts.title)
+	}
+	if strings.TrimSpace(opts.provider) != "" {
+		src.Provider = strings.TrimSpace(opts.provider)
+	}
+
+	target, err := newPlayURLTarget(ctx, flags)
+	if err != nil {
+		return err
+	}
+
+	localIP, err := chooseLocalIP(target.ip)
+	if err != nil {
+		return err
+	}
+	listenPort := opts.port
+	if listenPort == 0 {
+		listenPort, err = freeTCPPort()
+		if err != nil {
+			return err
+		}
+	}
+
+	proxyPath := privateStreamPath("Sonos%20CLI.mp3")
+	publicURL := fmt.Sprintf("http://%s:%d%s", localIP, listenPort, proxyPath)
+	cfg := streamproxy.ServerConfig{
+		Source:      src,
+		Addr:        fmt.Sprintf("0.0.0.0:%d", listenPort),
+		Path:        proxyPath,
+		YTDLPPath:   opts.ytDLPPath,
+		FFmpegPath:  opts.ffmpegPath,
+		Format:      opts.mediaFormat,
+		Bitrate:     opts.bitrate,
+		IdleTimeout: 20 * time.Second,
+	}
+	daemon, err := launchStreamDaemon(ctx, cfg, publicURL)
+	if err != nil {
+		return err
+	}
+	playing := false
+	defer func() {
+		if !playing {
+			daemon.stop()
+		}
+	}()
+
+	meta := sonos.BuildStreamProxyMeta(src.DisplayTitle(), src.DisplayProvider())
+	uri := publicURL
+	if err := target.client.SetAVTransportURI(ctx, uri, meta); err != nil {
+		return err
+	}
+	if err := target.client.Play(ctx); err != nil {
+		return err
+	}
+	state, err := waitForStreamPlayback(ctx, target.client.GetTransportInfo, daemon)
+	if err != nil {
+		return err
+	}
+	playing = true
+
+	out := map[string]any{
+		"title":     src.DisplayTitle(),
+		"provider":  src.DisplayProvider(),
+		"sourceUrl": rawURL,
+		"publicUrl": daemon.PublicURL,
+		"uri":       uri,
+		"pid":       daemon.PID,
+		"logPath":   daemon.LogPath,
+		"state":     state,
+	}
+	if action == "play-youtube" {
+		out["formatId"] = src.FormatID
+		out["ext"] = src.Ext
+		out["acodec"] = src.ACodec
+	} else {
+		out["useYTDLP"] = src.UseYTDLP
+	}
+	return writeOK(cmd, flags, action, out)
+}
+
+// privateStreamPath keeps other devices on the network from guessing the stream:
+// yt-dlp may be configured with cookies for private media.
+func privateStreamPath(name string) string {
+	return "/" + rand.Text() + "/" + name
+}
+
+func waitForStreamPlayback(ctx context.Context, getTransportInfo func(context.Context) (sonos.TransportInfo, error), daemon streamDaemonInfo) (string, error) {
+	pollCtx, cancel := context.WithTimeout(ctx, 50*time.Second) // outlasts the proxy's limit for a silent source
+	defer cancel()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+
+	var state string
+	stopped := false
+	for {
+		select {
+		case <-pollCtx.Done():
+		case <-ticker.C:
+		}
+		info, err := getTransportInfo(pollCtx)
+		if ctx.Err() != nil {
+			return state, ctx.Err()
+		}
+		if pollCtx.Err() != nil {
+			return state, fmt.Errorf("the source delivered no audio in time (speaker state %q, daemon log: %s)", state, daemon.LogPath)
+		}
+
+		// A speaker that plays the silent lead-in also reports PLAYING, so ask the proxy.
+		// It can also settle the matter when the speaker's state could not be read.
+		state = info.State
+		wasStopped := stopped
+		stopped = state == "STOPPED" || state == "NO_MEDIA_PRESENT"
+		if state == "PLAYING" || err != nil || stopped && wasStopped {
+			switch health := daemon.health(pollCtx); {
+			case health == streamproxy.HealthComplete, !stopped && health == streamproxy.HealthPlaying:
+				return state, ctx.Err()
+			case stopped:
+				return state, fmt.Errorf("speaker stopped before audio started (daemon log: %s)", daemon.LogPath)
+			}
+		}
+	}
+}
+
+func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
+	cfg.HealthToken = rand.Text()
+
+	cfg, err := cfg.Normalize(ctx)
 	if err != nil {
 		return streamDaemonInfo{}, err
 	}
@@ -267,7 +335,34 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 		return streamDaemonInfo{}, err
 	}
 
-	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, stop: stop}, nil
+	health := func(ctx context.Context) string { return streamProxyHealth(ctx, healthURL) }
+	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, stop: stop, health: health}, nil
+}
+
+func streamProxyHealth(ctx context.Context, healthURL string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+	if err != nil {
+		return streamproxy.HealthWaiting
+	}
+	client := &http.Client{
+		Timeout:       500 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req) //nolint:gosec // URL points to the local, token-protected proxy.
+	if err != nil {
+		return streamproxy.HealthWaiting
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(streamproxy.HealthComplete)+1)))
+	if err == nil && resp.StatusCode == http.StatusOK {
+		switch string(body) {
+		case streamproxy.HealthPlaying:
+			return streamproxy.HealthPlaying
+		case streamproxy.HealthComplete:
+			return streamproxy.HealthComplete
+		}
+	}
+	return streamproxy.HealthWaiting
 }
 
 func streamProxyDir() (string, error) {

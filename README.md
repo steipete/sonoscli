@@ -15,7 +15,7 @@
   - Enqueue/play Spotify share links or canonical `spotify:<type>:<id>` URIs (no Spotify credentials required).
   - Search Spotify via **SMAPI** (Sonos Music API; uses your linked service in Sonos).
   - Optional Spotify Web API search (client credentials) if you want it.
-- **YouTube handoff**: resolve a YouTube URL with `yt-dlp` and hand the direct audio stream to Sonos.
+- **YouTube playback** with `play youtube`, a shortcut for streaming one video through the local MP3 proxy.
 - **Smart URL streaming**: `play-url` runs a short-lived local MP3 proxy for YouTube, YouTube Music playlists, podcasts, radio streams, SoundCloud-style pages, and other URLs.
 - **Live events**: `watch` streams track details and AVTransport and RenderingControl changes, renewing subscriptions and reconnecting after interruptions.
 - **Scriptable output**: `--format plain|json|tsv` plus `--debug` tracing.
@@ -41,10 +41,7 @@ Spotify search via Spotify Web API (optional):
 - If you want `sonos search spotify`, you’ll need a Spotify Web API app (client credentials).
   Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` (or pass `--client-id/--client-secret`).
 
-YouTube:
-- Install `yt-dlp` if you want `sonos play youtube`.
-- Sonos plays the resolved temporary audio stream directly; long videos may expire and need resolving again.
-- For most YouTube playback, prefer `sonos play-url`: it proxies the stream through your machine, transcodes to MP3, and avoids Sonos having to fetch YouTube's temporary media URL itself.
+Install `yt-dlp` and `ffmpeg` for `sonos play youtube` and for YouTube playback through `sonos play-url`. Your machine downloads the media with `yt-dlp` and serves an MP3 stream to Sonos.
 
 YouTube Music account browsing is separate from playback control. Google may
 reject `sonos auth smapi begin` or `sonos auth smapi complete` with
@@ -58,15 +55,17 @@ For a playable public YouTube or YouTube Music URL, try the URL-streaming path
 instead (requires `yt-dlp` and `ffmpeg`; this is not SMAPI account browsing):
 
 ```bash
-sonos play-url --name "Kitchen" "https://www.youtube.com/watch?v=<video-id>"
+sonos play youtube --name "Kitchen" "https://www.youtube.com/watch?v=<video-id>"
 ```
 
 The computer running the proxy must remain on and reachable by the speaker while
-playing. This starts playback immediately; it does not queue the URL as "play next".
+playing. This starts playback in the target room and checks whether the speaker
+starts playing.
 
 Smart URL streaming:
 - Install `yt-dlp` and `ffmpeg` for `sonos play-url`.
 - `play-url` resolves common media pages, pipes `yt-dlp` sources into `ffmpeg`, transcodes to a local MP3 stream, sends the resolved title/provider to Sonos metadata, and exits the proxy when playback ends or goes idle.
+- `play-url` checks startup for up to 50 seconds. The proxy can send a silent lead-in while it waits for source audio. If the speaker stops before audio starts, the error includes the daemon log path. [Startup details](docs/commands/sonos-play-url.md#startup)
 - On Unix, the proxy runs in its own session so playback can continue after you close the terminal. If Sonos rejects playback setup or playlist queueing, `play-url` stops the proxy immediately.
 - Unambiguous YouTube / YouTube Music playlist URLs (`?list=…` without `?v=…`) are auto-detected and enqueued track-by-track. Use `--playlist`, `--no-playlist`, and `--playlist-limit` to control playlist handling.
 

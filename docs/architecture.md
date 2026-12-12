@@ -57,16 +57,18 @@ Only the actions actually needed by the CLI are wired up. Adding a new action is
 
 ## Stream proxy
 
-`sonos play-url` starts a detached local daemon for web audio. The foreground command resolves the target speaker, chooses a LAN-reachable local IP, and writes a private config file unique to that launch. It removes the file after the tokenized health check confirms readiness or startup fails. Once ready, it points Sonos at the generated `http://<local-ip>:<port>/...mp3` URL.
+`sonos play-url` starts a detached local daemon for web audio. `sonos play youtube` uses the same single-item path. The foreground command resolves the target speaker, chooses a LAN-reachable local IP, and writes a private config file unique to that launch. It removes the file after the tokenized health check confirms readiness or startup fails. Once ready, it points Sonos at the generated `http://<local-ip>:<port>/...mp3` URL.
 
 The daemon keeps Sonos on a simple MP3 stream while your machine handles the messy side:
 
 - direct media URLs go through `ffmpeg`;
-- YouTube and other media pages use `yt-dlp` when needed;
+- for `yt-dlp` tracks, the daemon saves each extraction in a private temporary file and reuses it across downloads. A failed preparation or an empty download falls back to the page URL. The daemon removes the files on exit;
 - HLS-only YouTube formats are downloaded by `yt-dlp` and piped into `ffmpeg`;
-- YouTube / YouTube Music playlists expose one local MP3 path per track, then queue those paths with Sonos metadata.
+- YouTube / YouTube Music playlists expose one local MP3 path per track, then queue those paths with Sonos metadata. The proxy prepares the first two tracks at startup and looks ahead one track on each GET. Requests for the same track share preparation, which continues if a probe disconnects.
 
 The proxy exits after EOF or an idle timeout. On Unix, it runs in a separate session to survive terminal closure. The foreground command stops it if setting up playback or queueing tracks fails.
+
+The proxy sends headers immediately and uses paced one-second chunks of silent MP3 if source audio takes longer than a second. Its token-protected health endpoint distinguishes waiting for real audio, sending real audio, and completed delivery. The foreground command checks both AVTransport and proxy health at startup. A source that delivers no audio within 45 seconds is dropped. Playback that is not confirmed within 50 seconds is an error. A completed single-item proxy stays available for three idle seconds so the speaker can reconnect after a probe.
 
 ## Output
 

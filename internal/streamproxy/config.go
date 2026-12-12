@@ -2,8 +2,6 @@ package streamproxy
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"strings"
 	"time"
 )
@@ -17,6 +15,9 @@ const (
 	DefaultIncompletePlaylistIdleTimeout = 5 * time.Minute
 	HealthPath                           = "/healthz"
 	HealthTokenQuery                     = "token"
+	HealthWaiting                        = "waiting"
+	HealthPlaying                        = "playing"
+	HealthComplete                       = "complete"
 )
 
 type ServerConfig struct {
@@ -78,17 +79,5 @@ func (cfg ServerConfig) MultiTrack() bool {
 }
 
 func (cfg ServerConfig) incompletePlaylistIdleTimeout() time.Duration {
-	timeout := cfg.IdleTimeout * 5
-	if timeout < DefaultIncompletePlaylistIdleTimeout {
-		timeout = DefaultIncompletePlaylistIdleTimeout
-	}
-	return timeout
-}
-
-func NewHealthToken() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b[:]), nil
+	return max(cfg.IdleTimeout*5, DefaultIncompletePlaylistIdleTimeout)
 }

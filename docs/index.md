@@ -37,6 +37,7 @@ sonos config set defaultRoom "Kitchen"
 sonos config set defaultTimeout 15s
 sonos status --name "Kitchen"
 sonos open --name "Kitchen" "https://open.spotify.com/track/6NmXV4o6bmp704aPGyTVVG"
+sonos play youtube --name "Kitchen" "https://www.youtube.com/watch?v=-n_rdQIVahw"
 sonos play-url --name "Kitchen" "https://music.youtube.com/playlist?list=PL..."
 sonos group party --to "Living Room"
 sonos scene save evening

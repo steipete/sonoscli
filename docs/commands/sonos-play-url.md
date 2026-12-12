@@ -37,8 +37,10 @@ sonos play-url <url> --name "<Room>" [flags]
 A URL is treated as a playlist when it points to an unambiguous YouTube / YouTube Music playlist page (`?list=…` with no video id). In that case `play-url`:
 
 1. Enumerates every item with `yt-dlp --flat-playlist`.
-2. Starts a single local proxy that exposes `/track-001.mp3`, `/track-002.mp3`, … each backed by its own `yt-dlp -o - | ffmpeg → MP3` pipeline.
+2. Starts a single local proxy that exposes `track-001.mp3`, `track-002.mp3`, … under unguessable paths, each backed by its own `yt-dlp -o - | ffmpeg → MP3` pipeline.
 3. Clears the queue, calls `AddURIToQueue` once per track (with DIDL metadata derived from the title and reported duration), then plays from track 1.
+
+The proxy prepares the first two extractions at startup. Each track GET starts preparation for that track and the next one, then waits for its own saved extraction. HEAD requests can return immediately. If preparation fails, the proxy tries downloading from the page URL and can prepare it again on a later request.
 
 Use `--playlist` to force playlist mode on an ambiguous watch+playlist URL (`?v=…&list=…`) or another `yt-dlp` playlist page. Use `--no-playlist` to force single-track mode. `--playlist-limit N` caps the number of items enqueued.
 
@@ -76,4 +78,12 @@ For single-stream playback, `sonoscli` sends the resolved title/provider as Sono
 
 ## Lifecycle
 
-The command launches the proxy in the background, starts playback, then returns. On Unix, playback can continue after the terminal closes. The command stops the proxy if playlist queueing or playback setup fails. The proxy exits when the source naturally ends or after it has been idle for a short grace period.
+The command launches the proxy in the background. On Unix, playback can continue after the terminal closes. The command stops the proxy if playlist queueing or playback setup fails. The proxy exits when the source naturally ends or after it has been idle for a short grace period.
+
+## Startup
+
+For a single media page, `play-url` resolves it once and the proxy gives the saved extraction to `yt-dlp` for each connection. If a download produces no audio, the proxy retries that connection once by asking `yt-dlp` to fetch the page URL again.
+
+If source audio takes longer than a second to arrive, the proxy sends one-second chunks of silent MP3 to keep Sonos connected. It switches to the source audio between chunks. A single-item proxy stays available for three idle seconds after delivery so the speaker can reconnect after a probe.
+
+After starting a single item or the first playlist track, the command checks the speaker every 250 ms for up to 50 seconds. The proxy drops a source that delivers no audio within 45 seconds. It confirms startup when Sonos reports `PLAYING` and the proxy has sent source audio. Two consecutive `STOPPED` or `NO_MEDIA_PRESENT` states stop the proxy and report `speaker stopped before audio started (daemon log: <path>)` unless delivery is complete. Without source audio at the deadline the command fails and stops the proxy. If the speaker state cannot be read, the proxy alone decides. JSON output includes the last observed `state`, or an empty string if the check could not read one.

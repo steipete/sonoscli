@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -14,24 +13,9 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type topologyGetter interface {
-	GetTopology(ctx context.Context) (sonos.Topology, error)
-}
-
 type groupingClient interface {
 	JoinGroup(ctx context.Context, coordinatorUUID string) error
 	LeaveGroup(ctx context.Context) error
-}
-
-var newTopologyGetter = func(ctx context.Context, timeout time.Duration) (topologyGetter, error) {
-	devs, err := sonos.Discover(ctx, sonos.DiscoverOptions{Timeout: timeout})
-	if err != nil {
-		return nil, err
-	}
-	if len(devs) == 0 {
-		return nil, errors.New("no speakers found")
-	}
-	return sonos.NewClient(devs[0].IP, timeout), nil
 }
 
 var newGroupingClient = func(ip string, timeout time.Duration) groupingClient {
@@ -61,26 +45,25 @@ func newGroupStatusCmd(flags *rootFlags) *cobra.Command {
 		Short:        "Show current groups and members",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			tg, err := newTopologyGetter(cmd.Context(), flags.Timeout)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
+			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
 
-			if !all {
-				for i := range top.Groups {
-					var visible []sonos.Member
-					for _, m := range top.Groups[i].Members {
-						if m.IsVisible {
-							visible = append(visible, m)
-						}
+			groups := make([]sonos.Group, 0, len(top.Groups))
+			for _, g := range top.Groups {
+				members := make([]sonos.Member, 0, len(g.Members))
+				for _, m := range g.Members {
+					if all || m.IsVisible {
+						members = append(members, m)
 					}
-					top.Groups[i].Members = visible
+				}
+				if all || len(members) > 0 {
+					g.Members = members
+					groups = append(groups, g)
 				}
 			}
+			top.Groups = groups
 
 			if isJSON(flags) {
 				return writeJSON(cmd, top)
@@ -89,9 +72,6 @@ func newGroupStatusCmd(flags *rootFlags) *cobra.Command {
 				for _, g := range top.Groups {
 					coord := g.Coordinator
 					for _, m := range g.Members {
-						if !all && !m.IsVisible {
-							continue
-						}
 						role := "member"
 						if m.IsCoordinator {
 							role = "coordinator"
@@ -107,9 +87,6 @@ func newGroupStatusCmd(flags *rootFlags) *cobra.Command {
 				coord := g.Coordinator
 				_, _ = fmt.Fprintf(w, "Group:\t%s\t(%s)\n", coord.Name, coord.IP)
 				for _, m := range g.Members {
-					if !all && !m.IsVisible {
-						continue
-					}
 					mark := " "
 					if m.IsCoordinator {
 						mark = "*"
@@ -142,20 +119,16 @@ func newGroupJoinCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("--to is required")
 			}
 
-			tg, err := newTopologyGetter(cmd.Context(), flags.Timeout)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
+			top, err := getTopology(cmd.Context(), flags, flags.Name, to)
 			if err != nil {
 				return err
 			}
 
-			joiner, err := resolveMember(top, flags.Name, flags.IP)
+			joiner, err := top.FindRoom(flags.target())
 			if err != nil {
 				return err
 			}
-			dest, err := resolveMember(top, to, "")
+			dest, err := top.FindRoom(to)
 			if err != nil {
 				return err
 			}
@@ -203,16 +176,12 @@ func newGroupUnjoinCmd(flags *rootFlags) *cobra.Command {
 			if err := validateTarget(flags); err != nil {
 				return err
 			}
-			tg, err := newTopologyGetter(cmd.Context(), flags.Timeout)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
+			top, err := getTopology(cmd.Context(), flags, flags.Name)
 			if err != nil {
 				return err
 			}
 
-			member, err := resolveMember(top, flags.Name, flags.IP)
+			member, err := top.FindRoom(flags.target())
 			if err != nil {
 				return err
 			}
@@ -237,16 +206,13 @@ func newGroupSoloCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			tg, err := newTopologyGetter(cmd.Context(), flags.Timeout)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
+			// Breaking up a group on a stale view would hit the wrong rooms, so wait for the vote.
+			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
 
-			target, err := resolveMember(top, flags.Name, flags.IP)
+			target, err := top.FindRoom(flags.target())
 			if err != nil {
 				return err
 			}
@@ -324,16 +290,12 @@ func newGroupPartyCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("--to is required")
 			}
 
-			tg, err := newTopologyGetter(cmd.Context(), flags.Timeout)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
+			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
 
-			dest, err := resolveMember(top, to, "")
+			dest, err := top.FindRoom(to)
 			if err != nil {
 				return err
 			}
@@ -399,16 +361,13 @@ func newGroupDissolveCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			tg, err := newTopologyGetter(cmd.Context(), flags.Timeout)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
+			// Breaking up a group on a stale view would hit the wrong rooms, so wait for the vote.
+			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
 
-			member, err := resolveMember(top, flags.Name, flags.IP)
+			member, err := top.FindRoom(flags.target())
 			if err != nil {
 				return err
 			}
@@ -455,57 +414,4 @@ func newGroupDissolveCmd(flags *rootFlags) *cobra.Command {
 		},
 	}
 	return cmd
-}
-
-func resolveMember(top sonos.Topology, name string, ip string) (sonos.Member, error) {
-	if strings.TrimSpace(ip) != "" {
-		mem, ok := top.FindByIP(strings.TrimSpace(ip))
-		if !ok {
-			return sonos.Member{}, errors.New("speaker ip not found in topology: " + ip)
-		}
-		return mem, nil
-	}
-
-	// If name looks like an IP address, treat it as such (for --to).
-	name = strings.TrimSpace(name)
-	if name != "" && net.ParseIP(name) != nil {
-		mem, ok := top.FindByIP(name)
-		if !ok {
-			return sonos.Member{}, errors.New("speaker ip not found in topology: " + name)
-		}
-		return mem, nil
-	}
-
-	mem, ok := top.FindByName(name)
-	if !ok {
-		// Try case-insensitive match
-		for k, v := range top.ByName {
-			if strings.EqualFold(k, name) {
-				mem = v
-				ok = true
-				break
-			}
-		}
-	}
-	if !ok {
-		// Try fuzzy substring match (case-insensitive). If ambiguous, return suggestions.
-		needle := strings.ToLower(name)
-		if needle != "" {
-			matches := make([]string, 0, 4)
-			for k := range top.ByName {
-				if strings.Contains(strings.ToLower(k), needle) {
-					matches = append(matches, k)
-				}
-			}
-			if len(matches) == 1 {
-				return top.ByName[matches[0]], nil
-			}
-			if len(matches) > 1 {
-				sort.Strings(matches)
-				return sonos.Member{}, fmt.Errorf("ambiguous speaker name %q; matches: %s", name, strings.Join(matches, ", "))
-			}
-		}
-		return sonos.Member{}, errors.New("speaker name not found in topology: " + name)
-	}
-	return mem, nil
 }

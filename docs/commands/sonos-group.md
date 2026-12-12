@@ -20,7 +20,7 @@ sonos group mute     on|off|toggle|get
 
 ## `sonos group status`
 
-Shows current groups and members.
+Shows current groups and their visible members. Groups with no visible member are omitted by default. With `--all`, invisible members and their groups are included. In JSON, `members` is always an array.
 
 ```bash
 sonos group status
@@ -70,7 +70,7 @@ sonos group solo --name "Office"
 
 ## `sonos group volume`
 
-Controls the group fader, which scales every member proportionally (0–100).
+Controls the group fader, which scales every member proportionally. `set` accepts integers from 0 through 100.
 
 ```bash
 sonos group volume get --name "Living Room"
@@ -89,6 +89,8 @@ sonos group mute get    --name "Living Room"
 ```
 
 ## How it works
+
+Supply `--ip` to query topology directly from that speaker. Room names use an exact match, a case-insensitive match, or a unique case-insensitive substring.
 
 Joining is implemented by setting the member's transport URI to `x-rincon:RINCON_<coordinator-uuid>`. Unjoin / dissolve issue `BecomeCoordinatorOfStandaloneGroup` to each affected member. Group volume / mute use `GroupRenderingControl` on the coordinator.
 

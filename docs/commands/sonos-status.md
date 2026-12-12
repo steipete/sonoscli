@@ -37,7 +37,7 @@ In `json`, the same fields with stable keys.
 ## How it works
 
 - Resolves the target's group coordinator (status reflects the group, not a satellite).
-- Calls `AVTransport.GetPositionInfo`, `AVTransport.GetTransportInfo`, `RenderingControl.GetVolume`, `RenderingControl.GetMute` on the coordinator.
+- Reads the device description, transport info, position info, volume, and mute from the coordinator in parallel. If any reads fail, the command reports the first error in that order.
 - Decodes the `TrackMetaData` DIDL-Lite XML for human-readable track info.
 
 For continuous updates, prefer [`sonos watch`](sonos-watch.md) over polling.

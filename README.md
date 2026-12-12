@@ -5,7 +5,7 @@
 ## Features
 
 - **Reliable discovery**: SSDP + topology (`ZoneGroupTopology.GetZoneGroupState`) with subnet scan fallback.
-- **Coordinator-aware control**: target any room; commands go to the group coordinator automatically.
+- **Coordinator-aware control**: playback targets the group coordinator, and volume and mute target the selected room.
 - **Playback controls**: play/pause/stop/next/prev, plus `play-uri`, `linein`, and `tv`.
 - **Grouping**: inspect groups, join/unjoin, party mode, dissolve groups, and **solo** a room.
 - **Queue**: list/play/remove/clear queue entries.
@@ -280,7 +280,7 @@ Join `Bedroom` into `Living Room`’s group:
 ./sonos group join --name "Bedroom" --to "Living Room"
 ```
 
-Room targeting supports fuzzy substring matching (and will suggest matches on ambiguity):
+Room targeting accepts unique substrings and lists candidates when a name is ambiguous:
 
 ```bash
 ./sonos group join --name "Off" --to "Bar"     # "Office" joins "Bar"
@@ -346,11 +346,9 @@ Volume / mute:
 
 ## Targeting and groups
 
-Target a speaker by:
-- `--name "Kitchen"` (Sonos room name)
-- `--ip 192.168.0.250` (speaker IP)
+Use `--name "Kitchen"` to select a visible room by exact name, case-insensitive name, or unique case-insensitive substring. If you know the speaker's IP, use `--ip 192.168.0.250` to skip discovery.
 
-Most commands must be sent to the *group coordinator* (the device that owns transport state for the group). `sonoscli` resolves the coordinator automatically so commands behave like the Sonos app.
+Playback, queue, favorites, and status use the *group coordinator*. `volume` and `mute` act on the selected room, even when it is grouped. Use `group volume` and `group mute` to change the whole group.
 
 ## Spotify
 
@@ -483,7 +481,7 @@ Snake-case aliases (`default_room`, `default_timeout`) are accepted too.
 ## Troubleshooting
 
 - `discover` is empty:
-  - Some networks block multicast/SSDP; `sonoscli` falls back to scanning local /24 subnets for port `1400` and then uses Sonos topology to list all rooms.
+  - If SSDP yields no usable topology, `sonoscli` scans local IPv4 subnets for port `1400` and asks the first speaker it finds for topology. Each scan stays within the interface subnet and covers at most a /24.
   - Ensure Wi‑Fi client isolation is off and you’re on the same LAN/subnet.
 - Discovery is slow or flaky:
   - The default timeout is `15s`. Use `sonos config set defaultTimeout 20s` to make a longer timeout sticky, or pass `--timeout 5s` in scripts that should fail fast.

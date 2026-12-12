@@ -51,15 +51,6 @@ func (f *fakeSceneStore) Delete(name string) error {
 	return nil
 }
 
-type fakeSceneTopologyGetter struct {
-	top sonos.Topology
-	err error
-}
-
-func (f *fakeSceneTopologyGetter) GetTopology(ctx context.Context) (sonos.Topology, error) {
-	return f.top, f.err
-}
-
 type fakeSceneSpeaker struct {
 	ip    string
 	calls *[]string
@@ -121,19 +112,10 @@ func (f *fakeSceneSpeaker) record(action string) {
 }
 
 func TestSceneTopologyExplicitIPBypassesDiscovery(t *testing.T) {
-	orig := newSceneTopologyGetter
-	t.Cleanup(func() { newSceneTopologyGetter = orig })
-	newSceneTopologyGetter = func(context.Context, time.Duration) (sceneTopologyGetter, error) {
-		t.Fatal("explicit IP must bypass discovery")
-		return nil, nil
-	}
-	getter, err := sceneTopologyClient(context.Background(), &rootFlags{IP: "127.0.0.1", Timeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, ok := getter.(*sonos.Client)
-	if !ok || client.IP != "127.0.0.1" {
-		t.Fatalf("unexpected direct topology client: %#v", getter)
+	stubDirectTopology(t, testDenIP)
+	top, err := getTopology(t.Context(), &rootFlags{IP: testDenIP, Timeout: time.Second})
+	if err != nil || !top.HasRoomName("Den") {
+		t.Fatalf("direct topology = %+v, %v", top, err)
 	}
 }
 
@@ -174,18 +156,14 @@ func TestSceneSaveCapturesGroupsAndDeviceAudio(t *testing.T) {
 	}
 
 	origStore := newSceneStore
-	origTG := newSceneTopologyGetter
 	origClient := newSceneSpeakerClient
 	t.Cleanup(func() {
 		newSceneStore = origStore
-		newSceneTopologyGetter = origTG
 		newSceneSpeakerClient = origClient
 	})
 
 	newSceneStore = func() (scenes.Store, error) { return store, nil }
-	newSceneTopologyGetter = func(ctx context.Context, timeout time.Duration) (sceneTopologyGetter, error) {
-		return &fakeSceneTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 	newSceneSpeakerClient = func(ip string, timeout time.Duration) sceneSpeakerClient {
 		s, ok := speakers[ip]
 		if !ok {
@@ -256,18 +234,14 @@ func TestSceneApplyUngroupsJoinsAndRestoresAudio(t *testing.T) {
 	}
 
 	origStore := newSceneStore
-	origTG := newSceneTopologyGetter
 	origClient := newSceneSpeakerClient
 	t.Cleanup(func() {
 		newSceneStore = origStore
-		newSceneTopologyGetter = origTG
 		newSceneSpeakerClient = origClient
 	})
 
 	newSceneStore = func() (scenes.Store, error) { return store, nil }
-	newSceneTopologyGetter = func(ctx context.Context, timeout time.Duration) (sceneTopologyGetter, error) {
-		return &fakeSceneTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 	newSceneSpeakerClient = func(ip string, timeout time.Duration) sceneSpeakerClient {
 		s := speakers[ip]
 		if s == nil {
@@ -344,16 +318,12 @@ func TestSceneApplyReportsLeaveAndLevelErrors(t *testing.T) {
 		Members:     []sonos.Member{top.ByIP["192.168.1.11"], top.ByIP["192.168.1.10"]},
 	}}
 	origStore := newSceneStore
-	origTG := newSceneTopologyGetter
 	origClient := newSceneSpeakerClient
 	t.Cleanup(func() {
 		newSceneStore = origStore
-		newSceneTopologyGetter = origTG
 		newSceneSpeakerClient = origClient
 	})
-	newSceneTopologyGetter = func(ctx context.Context, timeout time.Duration) (sceneTopologyGetter, error) {
-		return &fakeSceneTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 
 	cases := []struct {
 		name    string
@@ -402,15 +372,15 @@ func TestSceneApplyMissingScene(t *testing.T) {
 	store := &fakeSceneStore{scenes: map[string]scenes.Scene{}}
 
 	origStore := newSceneStore
-	origTG := newSceneTopologyGetter
 	t.Cleanup(func() {
 		newSceneStore = origStore
-		newSceneTopologyGetter = origTG
 	})
 
 	newSceneStore = func() (scenes.Store, error) { return store, nil }
-	newSceneTopologyGetter = func(ctx context.Context, timeout time.Duration) (sceneTopologyGetter, error) {
-		return nil, errors.New("should not be called")
+	stubCLITopology(t, sonos.Topology{})
+	discoverTopology = func(context.Context, sonos.TopologyOptions) (sonos.Topology, error) {
+		t.Error("missing scene must not trigger discovery")
+		return sonos.Topology{}, sonos.ErrNoSpeakers
 	}
 
 	cmd.SetOut(newDiscardWriter())
@@ -427,7 +397,6 @@ func TestSceneApplyStandalone(t *testing.T) {
 	a := sonos.Member{Name: "A", UUID: "RINCON_A1400", IP: "192.168.1.10", IsVisible: true, IsCoordinator: true}
 	b := sonos.Member{Name: "B", UUID: "RINCON_B1400", IP: "192.168.1.11", IsVisible: true}
 	top := sonos.Topology{
-		ByName: map[string]sonos.Member{"A": a, "B": b},
 		ByIP:   map[string]sonos.Member{a.IP: a, b.IP: b},
 		Groups: []sonos.Group{{Coordinator: a, Members: []sonos.Member{a, b}}},
 	}
@@ -437,11 +406,9 @@ func TestSceneApplyStandalone(t *testing.T) {
 		Devices: []scenes.SceneDevice{{UUID: a.UUID, Name: a.Name, IP: "192.0.2.123", Volume: 5}},
 	}
 	origStore := newSceneStore
-	origTG := newSceneTopologyGetter
 	origClient := newSceneSpeakerClient
 	t.Cleanup(func() {
 		newSceneStore = origStore
-		newSceneTopologyGetter = origTG
 		newSceneSpeakerClient = origClient
 	})
 	newSceneStore = func() (scenes.Store, error) {
@@ -478,9 +445,7 @@ func TestSceneApplyStandalone(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			top.Groups = tc.groups
-			newSceneTopologyGetter = func(context.Context, time.Duration) (sceneTopologyGetter, error) {
-				return &fakeSceneTopologyGetter{top: top}, nil
-			}
+			stubCLITopology(t, top)
 			var calls []string
 			newSceneSpeakerClient = func(ip string, _ time.Duration) sceneSpeakerClient {
 				return &fakeSceneSpeaker{ip: ip, calls: &calls}
@@ -587,16 +552,12 @@ func TestSceneSaveDoesNotStoreZeroWhenLevelReadFails(t *testing.T) {
 	}
 
 	origStore := newSceneStore
-	origTG := newSceneTopologyGetter
 	origClient := newSceneSpeakerClient
 	t.Cleanup(func() {
 		newSceneStore = origStore
-		newSceneTopologyGetter = origTG
 		newSceneSpeakerClient = origClient
 	})
-	newSceneTopologyGetter = func(ctx context.Context, timeout time.Duration) (sceneTopologyGetter, error) {
-		return &fakeSceneTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 
 	cases := []struct {
 		name    string
@@ -661,17 +622,13 @@ func TestSceneSaveKeepsAReportedZeroVolume(t *testing.T) {
 	}
 	store := &fakeSceneStore{}
 	origStore := newSceneStore
-	origTG := newSceneTopologyGetter
 	origClient := newSceneSpeakerClient
 	t.Cleanup(func() {
 		newSceneStore = origStore
-		newSceneTopologyGetter = origTG
 		newSceneSpeakerClient = origClient
 	})
 	newSceneStore = func() (scenes.Store, error) { return store, nil }
-	newSceneTopologyGetter = func(ctx context.Context, timeout time.Duration) (sceneTopologyGetter, error) {
-		return &fakeSceneTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 	newSceneSpeakerClient = func(ip string, timeout time.Duration) sceneSpeakerClient {
 		return &fakeSceneSpeaker{ip: ip, volume: 0, mute: false}
 	}
@@ -707,17 +664,13 @@ func TestSceneApplyOnlyKeepsGroup(t *testing.T) {
 		},
 	}
 	top := sonos.Topology{
-		ByName: map[string]sonos.Member{
-			"A": {Name: "A", IP: "192.168.1.10", UUID: "RINCON_A1400", IsVisible: true},
-			"B": {Name: "B", IP: "192.168.1.11", UUID: "RINCON_B1400", IsVisible: true},
-		},
 		ByIP: map[string]sonos.Member{
 			"192.168.1.10": {Name: "A", IP: "192.168.1.10", UUID: "RINCON_A1400", IsVisible: true},
 			"192.168.1.11": {Name: "B", IP: "192.168.1.11", UUID: "RINCON_B1400", IsVisible: true},
 		},
 	}
-	a := top.ByName["A"]
-	b := top.ByName["B"]
+	a := top.ByIP["192.168.1.10"]
+	b := top.ByIP["192.168.1.11"]
 	top.Groups = []sonos.Group{
 		{Coordinator: a, Members: []sonos.Member{a}},
 		{Coordinator: b, Members: []sonos.Member{b}},
@@ -730,18 +683,20 @@ func TestSceneApplyOnlyKeepsGroup(t *testing.T) {
 			"192.168.1.11": {ip: "192.168.1.11"},
 		}
 		origStore := newSceneStore
-		origTG := newSceneTopologyGetter
 		origClient := newSceneSpeakerClient
 		t.Cleanup(func() {
 			newSceneStore = origStore
-			newSceneTopologyGetter = origTG
 			newSceneSpeakerClient = origClient
 		})
 		newSceneStore = func() (scenes.Store, error) {
 			return &fakeSceneStore{scenes: map[string]scenes.Scene{"Work": scene}}, nil
 		}
-		newSceneTopologyGetter = func(ctx context.Context, timeout time.Duration) (sceneTopologyGetter, error) {
-			return &fakeSceneTopologyGetter{top: top}, nil
+		stubCLITopology(t, top)
+		discoverTopology = func(_ context.Context, opts sonos.TopologyOptions) (sonos.Topology, error) {
+			if opts.Match != nil {
+				t.Error("scene apply needs the full topology to find the saved coordinator")
+			}
+			return top, nil
 		}
 		newSceneSpeakerClient = func(ip string, timeout time.Duration) sceneSpeakerClient {
 			s := speakers[ip]
@@ -800,14 +755,11 @@ func TestSceneApplyOnlyKeepsGroup(t *testing.T) {
 	})
 
 	t.Run("absent coordinator", func(t *testing.T) {
-		savedName := top.ByName
 		savedIP := top.ByIP
 		savedGroups := top.Groups
-		top.ByName = map[string]sonos.Member{"B": savedName["B"]}
 		top.ByIP = map[string]sonos.Member{"192.168.1.11": savedIP["192.168.1.11"]}
 		top.Groups = savedGroups[1:]
 		t.Cleanup(func() {
-			top.ByName = savedName
 			top.ByIP = savedIP
 			top.Groups = savedGroups
 		})
@@ -842,19 +794,16 @@ func TestSceneIgnoresHiddenSpeakers(t *testing.T) {
 			{ID: "G1", Coordinator: room, Members: []sonos.Member{room}},
 			{ID: "G2", Coordinator: sub, Members: []sonos.Member{sub}},
 		},
-		ByName: map[string]sonos.Member{"Den": room, "Sub": sub},
-		ByIP:   map[string]sonos.Member{room.IP: room, sub.IP: sub},
+		ByIP: map[string]sonos.Member{room.IP: room, sub.IP: sub},
 	}
 	store := &fakeSceneStore{}
 	speakerCalls := 0
-	origStore, origTG, origClient := newSceneStore, newSceneTopologyGetter, newSceneSpeakerClient
+	origStore, origClient := newSceneStore, newSceneSpeakerClient
 	t.Cleanup(func() {
-		newSceneStore, newSceneTopologyGetter, newSceneSpeakerClient = origStore, origTG, origClient
+		newSceneStore, newSceneSpeakerClient = origStore, origClient
 	})
 	newSceneStore = func() (scenes.Store, error) { return store, nil }
-	newSceneTopologyGetter = func(context.Context, time.Duration) (sceneTopologyGetter, error) {
-		return &fakeSceneTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 	newSceneSpeakerClient = func(ip string, _ time.Duration) sceneSpeakerClient {
 		speakerCalls++
 		return &fakeSceneSpeaker{ip: ip}
@@ -877,11 +826,13 @@ func TestSceneIgnoresHiddenSpeakers(t *testing.T) {
 
 	store.scenes = map[string]scenes.Scene{"Quiet": store.put}
 	speakerCalls = 0
-	err := run("apply", "Quiet", "--only", "Sub")
-	if err == nil || !strings.Contains(err.Error(), "not a room") {
-		t.Fatalf("apply --only hidden speaker: err = %v", err)
-	}
-	if speakerCalls != 0 {
-		t.Fatalf("hidden speaker received %d commands", speakerCalls)
+	for target, want := range map[string]string{"Sub": "not found", sub.IP: "not a room"} {
+		err := run("apply", "Quiet", "--only", target)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("apply --only %q: err = %v, want %q", target, err, want)
+		}
+		if speakerCalls != 0 {
+			t.Fatalf("hidden speaker triggered %d speaker commands", speakerCalls)
+		}
 	}
 }

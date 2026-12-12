@@ -21,23 +21,19 @@ internal/appconfig/        # Local config file (~/.config/sonoscli/config.json)
 
 ## Command flow
 
-Every command follows the same path:
+Commands that need a speaker follow the same targeting path:
 
-1. **Parse flags** with Cobra. Global flags: `--name`, `--ip`, `--format`, `--debug`, `--timeout`.
-2. **Resolve target** — when a command needs a speaker:
-   - `--ip` is used directly.
-   - Otherwise `--name` is matched against the cached topology (and discovery is run if the cache is empty).
-3. **Resolve coordinator** — transport-affecting commands (`play`, `pause`, `next`, queue, etc.) walk the topology and replace the target with its group coordinator. This is why a `pause` aimed at a satellite still pauses the whole group.
-4. **Issue SOAP** — a tiny SOAP client posts to `http://<coordinator-ip>:1400/MediaRenderer/AVTransport/Control` (or whichever service is needed) with the right `SOAPAction` header.
-5. **Format output** — `--format plain|json|tsv` runs through one rendering layer so every command prints consistently.
+1. **Parse flags** with Cobra and validate command arguments before making network calls.
+2. **Get topology.** With `--ip`, query that speaker directly. Otherwise, discover topology and resolve `--name` against visible rooms by exact name, case-insensitive name, or unique case-insensitive substring.
+3. **Choose the SOAP endpoint.** Playback, queue, favorites, and status use the room's group coordinator. Room volume and mute use the room's own address. Group volume and mute use the coordinator. With `--ip`, transport commands can still use the supplied address if topology is unavailable.
+4. **Issue SOAP** to the appropriate UPnP service on the selected speaker.
+5. **Format output** according to `--format plain|json|tsv`.
 
 ## Topology is the source of truth
 
-Sonos exposes the real grouping state via `ZoneGroupTopology.GetZoneGroupState`, which returns an XML blob that lists every zone, its coordinator, members, and bonded satellites. `sonoscli`:
+`ZoneGroupTopology.GetZoneGroupState` returns groups, coordinators, rooms, and bonded satellites. Discovery queries SSDP responders concurrently and prefers the member set agreed on by multiple speakers. A named command can use an exact or case-insensitive match from a visible responder as soon as it arrives.
 
-- Treats topology — not SSDP — as canonical for the room list.
-- Filters bonded satellites and stereo-pair secondaries from default output (use `--all` to include them).
-- Caches the parsed topology for a short TTL so subsequent commands skip discovery.
+Commands obtain a fresh topology each time they run. Only room names for shell completion are cached. Invisible and bonded devices are omitted from discovery and group status by default. Use `--all` to include them.
 
 See [Discovery](discovery.md) for the SSDP details.
 

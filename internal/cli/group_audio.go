@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/spf13/cobra"
 )
@@ -57,11 +56,11 @@ func newGroupVolumeCmd(flags *rootFlags) *cobra.Command {
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
+			v, err := parseVolume(args[0])
+			if err != nil {
 				return err
 			}
-			v, err := strconv.Atoi(args[0])
-			if err != nil {
+			if err := validateTarget(flags); err != nil {
 				return err
 			}
 			c, err := newGroupAudioClient(cmd.Context(), flags)

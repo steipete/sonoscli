@@ -2,21 +2,13 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/sonos"
 )
-
-type fakeTopologyGetter struct {
-	top sonos.Topology
-	err error
-}
-
-func (f *fakeTopologyGetter) GetTopology(ctx context.Context) (sonos.Topology, error) {
-	return f.top, f.err
-}
 
 type fakeGroupingClient struct {
 	joinedUUID string
@@ -37,44 +29,6 @@ func (f *fakeGroupingClient) LeaveGroup(ctx context.Context) error {
 	return f.leaveErr
 }
 
-func TestResolveMemberFuzzyUnique(t *testing.T) {
-	top := sonos.Topology{
-		ByName: map[string]sonos.Member{
-			"Office":  {Name: "Office", IP: "192.168.1.10"},
-			"Kitchen": {Name: "Kitchen", IP: "192.168.1.11"},
-		},
-	}
-
-	mem, err := resolveMember(top, "Off", "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if mem.Name != "Office" {
-		t.Fatalf("unexpected member: %+v", mem)
-	}
-}
-
-func TestResolveMemberFuzzyAmbiguous(t *testing.T) {
-	top := sonos.Topology{
-		ByName: map[string]sonos.Member{
-			"Office":      {Name: "Office", IP: "192.168.1.10"},
-			"Home Office": {Name: "Home Office", IP: "192.168.1.12"},
-		},
-	}
-
-	_, err := resolveMember(top, "off", "")
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, "ambiguous") {
-		t.Fatalf("unexpected error: %s", msg)
-	}
-	if !strings.Contains(msg, "Home Office") || !strings.Contains(msg, "Office") {
-		t.Fatalf("missing suggestions: %s", msg)
-	}
-}
-
 func TestGroupJoinByName(t *testing.T) {
 	flags := &rootFlags{Name: "Bedroom", Timeout: 2 * time.Second}
 	cmd := newGroupJoinCmd(flags)
@@ -90,8 +44,8 @@ func TestGroupJoinByName(t *testing.T) {
 					IsCoordinator: true,
 				},
 				Members: []sonos.Member{
-					{Name: "Living Room", IP: "192.168.1.10", UUID: "RINCON_LR1400", IsCoordinator: true},
-					{Name: "Kitchen", IP: "192.168.1.11", UUID: "RINCON_K1400"},
+					{Name: "Living Room", IP: "192.168.1.10", UUID: "RINCON_LR1400", IsCoordinator: true, IsVisible: true},
+					{Name: "Kitchen", IP: "192.168.1.11", UUID: "RINCON_K1400", IsVisible: true},
 				},
 			},
 			{
@@ -103,32 +57,18 @@ func TestGroupJoinByName(t *testing.T) {
 					IsCoordinator: true,
 				},
 				Members: []sonos.Member{
-					{Name: "Bedroom", IP: "192.168.1.20", UUID: "RINCON_BED1400", IsCoordinator: true},
+					{Name: "Bedroom", IP: "192.168.1.20", UUID: "RINCON_BED1400", IsCoordinator: true, IsVisible: true},
 				},
 			},
 		},
-		ByName: map[string]sonos.Member{
-			"Living Room": {Name: "Living Room", IP: "192.168.1.10", UUID: "RINCON_LR1400"},
-			"Kitchen":     {Name: "Kitchen", IP: "192.168.1.11", UUID: "RINCON_K1400"},
-			"Bedroom":     {Name: "Bedroom", IP: "192.168.1.20", UUID: "RINCON_BED1400"},
-		},
-		ByIP: map[string]sonos.Member{
-			"192.168.1.10": {Name: "Living Room", IP: "192.168.1.10", UUID: "RINCON_LR1400"},
-			"192.168.1.11": {Name: "Kitchen", IP: "192.168.1.11", UUID: "RINCON_K1400"},
-			"192.168.1.20": {Name: "Bedroom", IP: "192.168.1.20", UUID: "RINCON_BED1400"},
-		},
 	}
 
-	origTG := newTopologyGetter
 	origGC := newGroupingClient
 	t.Cleanup(func() {
-		newTopologyGetter = origTG
 		newGroupingClient = origGC
 	})
 
-	newTopologyGetter = func(ctx context.Context, timeout time.Duration) (topologyGetter, error) {
-		return &fakeTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 	fakeClient := &fakeGroupingClient{}
 	newGroupingClient = func(ip string, timeout time.Duration) groupingClient {
 		if ip != "192.168.1.20" {
@@ -204,27 +144,19 @@ func TestGroupPartyJoinsAllNonDestinationMembers(t *testing.T) {
 				},
 			},
 		},
-		ByName: map[string]sonos.Member{
-			"Bar":     {Name: "Bar", IP: "192.168.1.10", UUID: "RINCON_BAR1400"},
-			"Kitchen": {Name: "Kitchen", IP: "192.168.1.11", UUID: "RINCON_K1400"},
-			"Office":  {Name: "Office", IP: "192.168.1.20", UUID: "RINCON_OFF1400"},
-		},
-		ByIP: map[string]sonos.Member{
-			"192.168.1.10": {Name: "Bar", IP: "192.168.1.10", UUID: "RINCON_BAR1400"},
-			"192.168.1.11": {Name: "Kitchen", IP: "192.168.1.11", UUID: "RINCON_K1400"},
-			"192.168.1.20": {Name: "Office", IP: "192.168.1.20", UUID: "RINCON_OFF1400"},
-		},
 	}
 
-	origTG := newTopologyGetter
 	origGC := newGroupingClient
 	t.Cleanup(func() {
-		newTopologyGetter = origTG
 		newGroupingClient = origGC
 	})
 
-	newTopologyGetter = func(ctx context.Context, timeout time.Duration) (topologyGetter, error) {
-		return &fakeTopologyGetter{top: top}, nil
+	stubCLITopology(t, top)
+	discoverTopology = func(_ context.Context, opts sonos.TopologyOptions) (sonos.Topology, error) {
+		if opts.Match != nil {
+			t.Error("group party must collect replies for the full household")
+		}
+		return top, nil
 	}
 
 	var joined []string
@@ -271,26 +203,14 @@ func TestGroupDissolveLeavesAllMembersCoordinatorLast(t *testing.T) {
 				},
 			},
 		},
-		ByName: map[string]sonos.Member{
-			"Bar":    {Name: "Bar", IP: "192.168.1.10", UUID: "RINCON_BAR1400"},
-			"Office": {Name: "Office", IP: "192.168.1.20", UUID: "RINCON_OFF1400"},
-		},
-		ByIP: map[string]sonos.Member{
-			"192.168.1.10": {Name: "Bar", IP: "192.168.1.10", UUID: "RINCON_BAR1400"},
-			"192.168.1.20": {Name: "Office", IP: "192.168.1.20", UUID: "RINCON_OFF1400"},
-		},
 	}
 
-	origTG := newTopologyGetter
 	origGC := newGroupingClient
 	t.Cleanup(func() {
-		newTopologyGetter = origTG
 		newGroupingClient = origGC
 	})
 
-	newTopologyGetter = func(ctx context.Context, timeout time.Duration) (topologyGetter, error) {
-		return &fakeTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 
 	var joined []string
 	var left []string
@@ -315,47 +235,6 @@ func TestGroupDissolveLeavesAllMembersCoordinatorLast(t *testing.T) {
 	}
 }
 
-func TestGroupUnjoinByIP(t *testing.T) {
-	flags := &rootFlags{IP: "192.168.1.11", Timeout: 2 * time.Second}
-	cmd := newGroupUnjoinCmd(flags)
-
-	top := sonos.Topology{
-		ByIP: map[string]sonos.Member{
-			"192.168.1.11": {Name: "Kitchen", IP: "192.168.1.11", UUID: "RINCON_K1400"},
-		},
-	}
-
-	origTG := newTopologyGetter
-	origGC := newGroupingClient
-	t.Cleanup(func() {
-		newTopologyGetter = origTG
-		newGroupingClient = origGC
-	})
-
-	newTopologyGetter = func(ctx context.Context, timeout time.Duration) (topologyGetter, error) {
-		return &fakeTopologyGetter{top: top}, nil
-	}
-	fakeClient := &fakeGroupingClient{}
-	newGroupingClient = func(ip string, timeout time.Duration) groupingClient {
-		if ip != "192.168.1.11" {
-			t.Fatalf("unexpected ip: %s", ip)
-		}
-		return fakeClient
-	}
-
-	cmd.SetArgs([]string{})
-	cmd.SetOut(newDiscardWriter())
-	cmd.SetErr(newDiscardWriter())
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if fakeClient.leaveCalls != 1 {
-		t.Fatalf("expected 1 leave call, got %d", fakeClient.leaveCalls)
-	}
-}
-
 func TestGroupJoinRequiresTo(t *testing.T) {
 	flags := &rootFlags{Name: "Bedroom", Timeout: 2 * time.Second}
 	cmd := newGroupJoinCmd(flags)
@@ -366,31 +245,6 @@ func TestGroupJoinRequiresTo(t *testing.T) {
 	cmd.SilenceUsage = true
 	if err := cmd.ExecuteContext(context.Background()); err == nil {
 		t.Fatalf("expected error")
-	}
-}
-
-func TestGroupStatusJSON(t *testing.T) {
-	flags := &rootFlags{Timeout: 2 * time.Second, Format: formatJSON}
-	cmd := newGroupStatusCmd(flags)
-
-	origTG := newTopologyGetter
-	t.Cleanup(func() { newTopologyGetter = origTG })
-
-	newTopologyGetter = func(ctx context.Context, timeout time.Duration) (topologyGetter, error) {
-		return &fakeTopologyGetter{top: sonos.Topology{Groups: []sonos.Group{{ID: "G1"}}}}, nil
-	}
-
-	var out captureWriter
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(out.String(), "\"id\": \"G1\"") {
-		t.Fatalf("unexpected output: %s", out.String())
 	}
 }
 
@@ -436,11 +290,7 @@ func TestGroupStatusHidesInvisibleByDefault(t *testing.T) {
 		},
 	}
 
-	origTG := newTopologyGetter
-	t.Cleanup(func() { newTopologyGetter = origTG })
-	newTopologyGetter = func(ctx context.Context, timeout time.Duration) (topologyGetter, error) {
-		return &fakeTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 
 	var out captureWriter
 	cmd.SetOut(&out)
@@ -479,11 +329,7 @@ func TestGroupStatusAllShowsInvisible(t *testing.T) {
 		},
 	}
 
-	origTG := newTopologyGetter
-	t.Cleanup(func() { newTopologyGetter = origTG })
-	newTopologyGetter = func(ctx context.Context, timeout time.Duration) (topologyGetter, error) {
-		return &fakeTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 
 	cmd.SetArgs([]string{"--all"})
 	var out captureWriter
@@ -522,25 +368,13 @@ func TestGroupSoloLeavesOthersThenTarget(t *testing.T) {
 				},
 			},
 		},
-		ByName: map[string]sonos.Member{
-			"Bar":    {Name: "Bar", IP: "192.168.1.10", UUID: "RINCON_BAR1400"},
-			"Office": {Name: "Office", IP: "192.168.1.20", UUID: "RINCON_OFF1400"},
-		},
-		ByIP: map[string]sonos.Member{
-			"192.168.1.10": {Name: "Bar", IP: "192.168.1.10", UUID: "RINCON_BAR1400"},
-			"192.168.1.20": {Name: "Office", IP: "192.168.1.20", UUID: "RINCON_OFF1400"},
-		},
 	}
 
-	origTG := newTopologyGetter
 	origGC := newGroupingClient
 	t.Cleanup(func() {
-		newTopologyGetter = origTG
 		newGroupingClient = origGC
 	})
-	newTopologyGetter = func(ctx context.Context, timeout time.Duration) (topologyGetter, error) {
-		return &fakeTopologyGetter{top: top}, nil
-	}
+	stubCLITopology(t, top)
 
 	var left []string
 	newGroupingClient = func(ip string, timeout time.Duration) groupingClient {
@@ -562,5 +396,109 @@ func TestGroupSoloLeavesOthersThenTarget(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "\"target\"") {
 		t.Fatalf("expected json output, got: %s", out.String())
+	}
+}
+
+func TestGroupUnjoinByIP(t *testing.T) {
+	flags := &rootFlags{IP: testDenIP, Timeout: 2 * time.Second}
+	cmd := newGroupUnjoinCmd(flags)
+
+	stubDirectTopology(t, flags.IP)
+	origGC := newGroupingClient
+	t.Cleanup(func() { newGroupingClient = origGC })
+	fakeClient := &fakeGroupingClient{}
+	newGroupingClient = func(ip string, timeout time.Duration) groupingClient {
+		if ip != testDenIP {
+			t.Fatalf("unexpected ip: %s", ip)
+		}
+		return fakeClient
+	}
+
+	cmd.SetArgs([]string{})
+	cmd.SetOut(newDiscardWriter())
+	cmd.SetErr(newDiscardWriter())
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if fakeClient.leaveCalls != 1 {
+		t.Fatalf("expected 1 leave call, got %d", fakeClient.leaveCalls)
+	}
+}
+
+func TestGroupStatusOmitsInvisibleOnlyGroupsAndEmitsMemberArrays(t *testing.T) {
+	top := testRoomTopology()
+	sub := sonos.Member{Name: "Orphan Sub", IP: "192.0.2.15"}
+	top.Groups = append(top.Groups,
+		sonos.Group{ID: "orphan", Coordinator: sub, Members: []sonos.Member{sub}},
+		sonos.Group{ID: "empty"})
+	stubCLITopology(t, top)
+	discoverTopology = func(_ context.Context, opts sonos.TopologyOptions) (sonos.Topology, error) {
+		if opts.Match != nil {
+			t.Error("group status should collect replies even when a default room is set")
+		}
+		return top, nil
+	}
+	for _, tt := range []struct {
+		format string
+		args   []string
+		all    bool
+	}{
+		{format: formatJSON, args: []string{}},
+		{format: formatPlain, args: []string{}},
+		{format: formatJSON, args: []string{"--all"}, all: true},
+	} {
+		cmd := newGroupStatusCmd(&rootFlags{Name: "Den", Format: tt.format})
+		cmd.SetArgs(tt.args)
+		var out captureWriter
+		cmd.SetOut(&out)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		result := out.String()
+		if strings.Contains(result, "Orphan Sub") != tt.all || strings.Contains(result, `"members": null`) {
+			t.Fatalf("format %s all=%t: %s", tt.format, tt.all, result)
+		}
+		if tt.format == formatJSON {
+			var decoded sonos.Topology
+			if err := json.Unmarshal([]byte(result), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			want := 2
+			if tt.all {
+				want = 4
+			}
+			if len(decoded.Groups) != want {
+				t.Fatalf("got %d groups, want %d: %s", len(decoded.Groups), want, result)
+			}
+		} else if strings.Count(result, "Group:") != 2 {
+			t.Fatalf("plain output includes empty groups: %s", result)
+		}
+	}
+}
+
+func TestGroupBreakupWaitsForTheMajorityView(t *testing.T) {
+	den := sonos.Member{Name: "Den", IP: "192.0.2.10", UUID: "RINCON_DEN", IsVisible: true, IsCoordinator: true}
+	for _, action := range []string{"solo", "dissolve"} {
+		t.Run(action, func(t *testing.T) {
+			stubCLITopology(t, sonos.Topology{})
+			discoverTopology = func(_ context.Context, opts sonos.TopologyOptions) (sonos.Topology, error) {
+				if opts.Match != nil {
+					t.Error("accepts the first answer instead of the view most speakers share")
+				}
+				return sonos.Topology{Groups: []sonos.Group{{Coordinator: den, Members: []sonos.Member{den}}}}, nil
+			}
+			origClient := newGroupingClient
+			t.Cleanup(func() { newGroupingClient = origClient })
+			newGroupingClient = func(string, time.Duration) groupingClient { return &fakeGroupingClient{} }
+
+			cmd := newGroupCmd(&rootFlags{Name: "Den", Timeout: time.Second})
+			cmd.SetOut(newDiscardWriter())
+			cmd.SetArgs([]string{action})
+			if err := cmd.ExecuteContext(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

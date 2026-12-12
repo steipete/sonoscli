@@ -1,16 +1,16 @@
 package sonos
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/url"
+	"runtime"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 )
 
@@ -19,195 +19,83 @@ type DiscoverOptions struct {
 	IncludeInvisible bool
 }
 
+type TopologyOptions struct {
+	Timeout time.Duration
+	Match   func(Topology) bool
+}
+
+var ErrNoSpeakers = errors.New("no speakers found")
+
 var (
-	ssdpDiscoverFunc              = ssdpDiscover
-	scanAnySpeakerIPFunc          = scanAnySpeakerIP
-	discoverViaTopologyFunc       = discoverViaTopology
-	discoverViaTopologyFromIPFunc = discoverViaTopologyFromIP
-	fetchDeviceDescriptionFunc    = fetchDeviceDescription
-	newClientForDiscover          = NewClient
-	localIPv4AddrsFunc            = localIPv4Addrs
-	isPortOpenFunc                = isPortOpen
-	netInterfacesFunc             = net.Interfaces
-	ifaceAddrsFunc                = func(iface net.Interface) ([]net.Addr, error) { return iface.Addrs() }
+	errNoSubnetSpeaker         = errors.New("no Sonos speakers found on local subnets")
+	errEmptyDiscovery          = fmt.Errorf("%w; subnet scan: %w", ErrNoSpeakers, errNoSubnetSpeaker)
+	ssdpDiscoverFunc           = ssdpDiscover
+	scanAnySpeakerIPFunc       = scanAnySpeakerIP
+	fetchDeviceDescriptionFunc = fetchDeviceDescription
+	queryTopology              = func(ctx context.Context, ip string, timeout time.Duration) (Topology, error) {
+		return NewClient(ip, timeout).GetTopology(ctx)
+	}
 )
 
-func Discover(ctx context.Context, opts DiscoverOptions) ([]Device, error) {
-	timeout := opts.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
+func DiscoverTopology(ctx context.Context, opts TopologyOptions) (Topology, error) {
+	timeout := discoveryTimeout(opts.Timeout)
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	top, _, err := discoverTopology(opCtx, timeout, opts.Match)
+	if ctx.Err() != nil {
+		return Topology{}, ctx.Err()
 	}
+	return top, err
+}
 
-	slog.Debug("discover: start", "timeout", timeout.String(), "includeInvisible", opts.IncludeInvisible)
-
+func Discover(ctx context.Context, opts DiscoverOptions) ([]Device, error) {
+	timeout := discoveryTimeout(opts.Timeout)
 	opCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	ssdpTimeout := 1500 * time.Millisecond
-	if timeout <= 2*time.Second {
-		ssdpTimeout = timeout / 2
+	top, responses, err := discoverTopology(opCtx, timeout, nil)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	if ssdpTimeout <= 0 || ssdpTimeout > timeout {
-		ssdpTimeout = timeout
-	}
-
-	ssdpCtx, cancelSSDP := context.WithTimeout(opCtx, ssdpTimeout)
-	ssdpResults, err := ssdpDiscoverFunc(ssdpCtx, ssdpTimeout)
-	cancelSSDP()
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		return nil, err
-	}
-	slog.Debug("discover: ssdp finished", "timeout", ssdpTimeout.String(), "results", len(ssdpResults), "err", errString(err))
-
-	// Prefer the topology-based approach (query one speaker for the full list),
-	// since not every speaker will reliably respond to SSDP M-SEARCH.
-	out, err := discoverViaTopologyFunc(opCtx, timeout, ssdpResults, opts.IncludeInvisible)
-	if err == nil && len(out) > 0 {
-		slog.Debug("discover: topology via ssdp candidates succeeded", "devices", len(out))
-		return out, nil
-	}
-	slog.Debug("discover: topology via ssdp candidates failed", "err", errString(err))
-
-	// SSDP sometimes fails or returns incomplete results on certain networks.
-	// Fall back to finding any reachable Sonos speaker, then query topology.
-	if anyIP, scanErr := scanAnySpeakerIPFunc(opCtx, timeout); scanErr == nil && anyIP != "" {
-		slog.Debug("discover: subnet scan found a speaker", "ip", anyIP)
-		out, topErr := discoverViaTopologyFromIPFunc(opCtx, timeout, anyIP, opts.IncludeInvisible)
-		if topErr == nil && len(out) > 0 {
-			slog.Debug("discover: topology via scanned speaker succeeded", "devices", len(out))
-			return out, nil
-		}
-		slog.Debug("discover: topology via scanned speaker failed", "ip", anyIP, "err", errString(topErr))
-	}
-
-	// Fallback: resolve each SSDP response directly.
-	httpClient := defaultHTTPClient(timeout)
-	byIP := map[string]Device{}
-	for _, r := range ssdpResults {
-		location := r.Location
-		if location == "" {
-			continue
-		}
-		if _, err := url.Parse(location); err != nil {
-			continue
-		}
-
-		name, udn, ip, err := fetchDeviceDescriptionFunc(opCtx, httpClient, location)
-		if err != nil {
-			continue
-		}
-		if ip == "" {
-			continue
-		}
-		if name == "" {
-			name = ip
-		}
-		byIP[ip] = Device{
-			IP:       ip,
-			Name:     name,
-			UDN:      udn,
-			Location: location,
-		}
-	}
-
-	return sortDevices(byIP), nil
-}
-
-func discoverViaTopologyFromIP(ctx context.Context, timeout time.Duration, ip string, includeInvisible bool) ([]Device, error) {
-	c := newClientForDiscover(ip, timeout)
-	top, err := c.GetTopology(ctx)
-	if err != nil {
-		slog.Debug("discover: GetTopology failed", "ip", ip, "err", errString(err))
-		return nil, err
-	}
-
-	byIP := map[string]Device{}
-	for _, g := range top.Groups {
-		for _, m := range g.Members {
-			if !includeInvisible && !m.IsVisible {
-				continue
-			}
-			name := strings.TrimSpace(m.Name)
-			if name == "" {
-				name = m.IP
-			}
-			byIP[m.IP] = Device{
-				IP:       m.IP,
-				Name:     name,
-				UDN:      m.UUID,
-				Location: m.Location,
-			}
-		}
-	}
-
-	return sortDevices(byIP), nil
-}
-
-func discoverViaTopology(ctx context.Context, timeout time.Duration, results []ssdpResult, includeInvisible bool) ([]Device, error) {
-	candidates := make([]string, 0, len(results))
-	for _, r := range results {
-		if r.Location == "" {
-			continue
-		}
-		ip, err := hostToIP(r.Location)
-		if err != nil || ip == "" {
-			continue
-		}
-		candidates = append(candidates, ip)
-	}
-	if len(candidates) == 0 {
-		return nil, errors.New("no ssdp candidates")
-	}
-
-	slog.Debug("discover: querying topology candidates", "candidates", len(candidates))
-
-	// Query multiple candidates and keep the best (largest) result, to account
-	// for devices that may return incomplete topology snapshots.
-	deadline := time.Now().Add(timeout)
-	bestByIP := map[string]Device{}
-	for _, ip := range candidates {
-		if time.Now().After(deadline) {
-			break
-		}
-		c := newClientForDiscover(ip, timeout)
-		top, err := c.GetTopology(ctx)
-		if err != nil {
-			slog.Debug("discover: topology candidate failed", "ip", ip, "err", errString(err))
-			continue
-		}
-
-		byIP := map[string]Device{}
+	devices := make(map[string]Device)
+	if err == nil {
 		for _, g := range top.Groups {
 			for _, m := range g.Members {
-				if !includeInvisible && !m.IsVisible {
-					continue
-				}
-				name := strings.TrimSpace(m.Name)
-				if name == "" {
-					name = m.IP
-				}
-				byIP[m.IP] = Device{
-					IP:       m.IP,
-					Name:     name,
-					UDN:      m.UUID,
-					Location: m.Location,
+				if opts.IncludeInvisible || m.IsVisible {
+					devices[m.IP] = Device{IP: m.IP, Name: strings.TrimSpace(m.Name), UDN: m.UUID, Location: m.Location}
 				}
 			}
 		}
-
-		bestByIP = preferDeviceSet(bestByIP, byIP)
+	} else {
+		httpClient := defaultHTTPClient(timeout)
+		var descriptionErr error
+		for _, r := range responses {
+			if opCtx.Err() != nil {
+				break
+			}
+			name, udn, ip, err := fetchDeviceDescriptionFunc(opCtx, httpClient, r.Location)
+			if err != nil {
+				descriptionErr = err
+			} else if ip != "" {
+				devices[ip] = Device{IP: ip, Name: name, UDN: udn, Location: r.Location}
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if len(devices) == 0 {
+			if descriptionErr != nil {
+				return nil, fmt.Errorf("%w; device description: %w", err, descriptionErr)
+			}
+			if !errors.Is(err, errEmptyDiscovery) {
+				return nil, err
+			}
+		}
 	}
 
-	if len(bestByIP) > 0 {
-		slog.Debug("discover: topology candidates result", "devices", len(bestByIP))
-		return sortDevices(bestByIP), nil
-	}
-	return nil, errors.New("topology discovery failed")
-}
-
-func sortDevices(byIP map[string]Device) []Device {
-	out := make([]Device, 0, len(byIP))
-	for _, d := range byIP {
+	out := make([]Device, 0, len(devices))
+	for _, d := range devices {
+		d.Name = cmp.Or(d.Name, d.IP)
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -216,172 +104,206 @@ func sortDevices(byIP map[string]Device) []Device {
 		}
 		return out[i].Name < out[j].Name
 	})
-	return out
+	return out, nil
 }
 
-func preferDeviceSet(best, candidate map[string]Device) map[string]Device {
-	if len(candidate) == 0 {
-		return best
+func discoveryTimeout(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		return DefaultTimeout
 	}
-	if len(candidate) > len(best) {
-		return cloneDeviceMap(candidate)
-	}
-	if len(candidate) == len(best) {
-		out := cloneDeviceMap(best)
-		for k, v := range candidate {
-			if _, ok := out[k]; !ok {
-				out[k] = v
-			}
-		}
-		return out
-	}
-	return best
+	return timeout
 }
 
-func cloneDeviceMap(in map[string]Device) map[string]Device {
-	out := make(map[string]Device, len(in))
-	for k, v := range in {
-		out[k] = v
+func discoverTopology(ctx context.Context, timeout time.Duration, match func(Topology) bool) (Topology, []ssdpResult, error) {
+	window := 1500 * time.Millisecond
+	if timeout <= 2*time.Second {
+		window = timeout / 2
 	}
-	return out
+	search := searchTopologies(ctx, timeout, window, match)
+	var hidden Topology
+	if len(search.replies) > 0 {
+		top := chooseTopology(search.replies)
+		if hasMember(top, func(m Member) bool { return m.IsVisible }) {
+			return top, nil, nil
+		}
+		hidden = top // Only an unbonded sub answered. Look for a room before settling for it.
+	}
+
+	var ip string
+	scanErr := ctx.Err()
+	if scanErr == nil {
+		ip, scanErr = scanAnySpeakerIPFunc(ctx)
+	}
+	if scanErr == nil {
+		top, err := queryTopology(ctx, ip, timeout)
+		if err == nil && hasMember(top, anyMember) {
+			top.ResponderIP = ip
+			return top, nil, nil
+		}
+		if err == nil {
+			err = errors.New("empty topology")
+		}
+		scanErr = fmt.Errorf("get topology from %s: %w", ip, err)
+	}
+	if len(hidden.Groups) > 0 {
+		return hidden, nil, nil
+	}
+	if search.err == nil && search.topologyErr == nil && errors.Is(scanErr, errNoSubnetSpeaker) {
+		return Topology{}, search.responses, errEmptyDiscovery
+	}
+	err := ErrNoSpeakers
+	if search.err != nil {
+		err = fmt.Errorf("%w: SSDP: %w", err, search.err)
+		if runtime.GOOS == "darwin" && errors.Is(search.err, syscall.EHOSTUNREACH) {
+			err = fmt.Errorf("%w (check System Settings > Privacy & Security > Local Network)", err)
+		}
+	}
+	if search.topologyErr != nil {
+		err = fmt.Errorf("%w; %w", err, search.topologyErr)
+	}
+	return Topology{}, search.responses, fmt.Errorf("%w; subnet scan: %w", err, scanErr)
 }
 
-func scanAnySpeakerIP(ctx context.Context, timeout time.Duration) (string, error) {
-	addrs, err := localIPv4AddrsFunc()
-	if err != nil {
-		return "", err
-	}
-	if len(addrs) == 0 {
-		return "", errors.New("no local IPv4 addresses found")
-	}
-	slog.Debug("discover: subnet scan start", "interfaces", len(addrs))
+type topologyReply struct {
+	Topology
+	err error
+}
 
-	// Keep per-IP operations quick; we only need one match.
-	httpClient := defaultHTTPClient(2 * time.Second)
+type topologySearch struct {
+	replies     []Topology
+	responses   []ssdpResult
+	err         error
+	topologyErr error
+}
 
-	candidateIPs := make(chan string, 1024)
-	found := make(chan string, 1)
+func searchTopologies(ctx context.Context, timeout, window time.Duration, match func(Topology) bool) topologySearch {
+	queryCtx, cancelQueries := context.WithCancel(ctx)
+	defer cancelQueries()
+	ssdpCtx, cancelSSDP := context.WithTimeout(ctx, window)
+	defer cancelSSDP()
 
-	workers := 128
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for i := 0; i < workers; i++ {
-		go func() {
-			defer wg.Done()
-			for ip := range candidateIPs {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-
-				if !isPortOpenFunc(ip, 1400, 250*time.Millisecond) {
-					continue
-				}
-				location := fmt.Sprintf("http://%s:1400/xml/device_description.xml", ip)
-				_, _, _, err := fetchDeviceDescriptionFunc(ctx, httpClient, location)
-				if err != nil {
-					continue
-				}
-
-				select {
-				case found <- ip:
-				default:
-				}
-				return
-			}
-		}()
-	}
-
-	seen := map[string]struct{}{}
-	for _, ip := range addrs {
-		prefix := ipTo24Prefix(ip)
-		if prefix == "" {
-			continue
-		}
-		if _, ok := seen[prefix]; ok {
-			continue
-		}
-		seen[prefix] = struct{}{}
-
-		for host := 1; host <= 254; host++ {
+	results := make(chan ssdpResult)
+	searchDone := make(chan error, 1)
+	search := ssdpDiscoverFunc
+	go func() {
+		searchDone <- search(ssdpCtx, func(r ssdpResult) {
 			select {
-			case candidateIPs <- fmt.Sprintf("%s.%d", prefix, host):
-			case ip := <-found:
-				close(candidateIPs)
-				wg.Wait()
-				return ip, nil
-			case <-ctx.Done():
-				close(candidateIPs)
-				wg.Wait()
-				return "", ctx.Err()
+			case results <- r:
+			case <-ssdpCtx.Done():
 			}
+		})
+	}()
+
+	var collected topologySearch
+	replies := make(chan topologyReply)
+	seen := map[string]bool{}
+	pending := 0
+	var grace <-chan time.Time
+	graceExpired := false
+	for {
+		if searchDone == nil && (pending == 0 || graceExpired && len(collected.replies) > 0) {
+			return collected
 		}
-	}
-
-	close(candidateIPs)
-	wg.Wait()
-
-	select {
-	case ip := <-found:
-		slog.Debug("discover: subnet scan found speaker", "ip", ip)
-		return ip, nil
-	default:
-		return "", errors.New("no sonos speakers found on local subnets")
-	}
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
-func localIPv4Addrs() ([]net.IP, error) {
-	ifaces, err := netInterfacesFunc()
-	if err != nil {
-		return nil, err
-	}
-	var ips []net.IP
-	for _, iface := range ifaces {
-		// Skip down interfaces and loopback.
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := ifaceAddrsFunc(iface)
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok || ipNet.IP == nil {
+		select {
+		case <-ctx.Done():
+			return collected
+		case r := <-results:
+			ip, err := hostToIP(r.Location)
+			if err != nil || seen[ip] {
 				continue
 			}
-			ip4 := ipNet.IP.To4()
-			if ip4 == nil {
+			seen[ip] = true
+			collected.responses = append(collected.responses, r)
+			pending++
+			query := queryTopology
+			go func() {
+				top, err := query(queryCtx, ip, timeout)
+				top.ResponderIP = ip
+				select {
+				case replies <- topologyReply{Topology: top, err: err}:
+				case <-queryCtx.Done():
+				}
+			}()
+		case err := <-searchDone:
+			collected.err = err
+			searchDone = nil
+			if pending > 0 {
+				timer := time.NewTimer(250 * time.Millisecond)
+				defer timer.Stop()
+				grace = timer.C
+			}
+		case <-grace:
+			graceExpired = true
+			grace = nil
+		case reply := <-replies:
+			pending--
+			if reply.err != nil {
+				slog.Debug("discover: topology query failed", "ip", reply.ResponderIP, "err", reply.err)
+				if collected.topologyErr == nil {
+					collected.topologyErr = fmt.Errorf("get topology from %s: %w", reply.ResponderIP, reply.err)
+				}
 				continue
 			}
-			ips = append(ips, ip4)
+			if !hasMember(reply.Topology, anyMember) {
+				continue
+			}
+			collected.replies = append(collected.replies, reply.Topology)
+			if match != nil && authoritative(reply.Topology) && match(reply.Topology) {
+				collected.replies = []Topology{reply.Topology}
+				return collected
+			}
 		}
 	}
-	return ips, nil
 }
 
-func ipTo24Prefix(ip net.IP) string {
-	ip4 := ip.To4()
-	if ip4 == nil {
-		return ""
-	}
-	return fmt.Sprintf("%d.%d.%d", ip4[0], ip4[1], ip4[2])
+func anyMember(Member) bool { return true }
+
+func hasMember(top Topology, match func(Member) bool) bool {
+	return slices.ContainsFunc(top.Groups, func(g Group) bool { return slices.ContainsFunc(g.Members, match) })
 }
 
-func isPortOpen(ip string, port int, timeout time.Duration) bool {
-	d := net.Dialer{Timeout: timeout}
-	conn, err := d.Dial("tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
-	if err != nil {
-		return false
+// authoritative reports whether the topology came from a room that is itself part of it.
+func authoritative(top Topology) bool {
+	return hasMember(top, func(m Member) bool { return m.IsVisible && m.IP == top.ResponderIP })
+}
+
+// chooseTopology returns the view most speakers agree on, not the largest one: an
+// unbonded, invisible speaker can keep a stale topology with rooms that are long gone.
+func chooseTopology(replies []Topology) Topology {
+	visible := slices.DeleteFunc(slices.Clone(replies), func(t Topology) bool { return !authoritative(t) })
+	if len(visible) > 0 {
+		replies = visible
 	}
-	_ = conn.Close()
-	return true
+	votes := make(map[string]int)
+	for _, top := range replies {
+		votes[top.memberKey()]++
+		votes[top.groupingKey()]++
+	}
+	return slices.MaxFunc(replies, func(a, b Topology) int {
+		return cmp.Or(
+			cmp.Compare(votes[a.memberKey()], votes[b.memberKey()]),
+			cmp.Compare(strings.Count(a.memberKey(), "\n"), strings.Count(b.memberKey(), "\n")),
+			cmp.Compare(votes[a.groupingKey()], votes[b.groupingKey()]),
+			cmp.Compare(b.ResponderIP, a.ResponderIP),
+		)
+	})
+}
+
+func (t Topology) memberKey() string {
+	return t.key(func(_ Group, m Member) string { return m.IP })
+}
+
+func (t Topology) groupingKey() string {
+	return t.key(func(g Group, m Member) string { return m.IP + " in " + g.Coordinator.IP })
+}
+
+func (t Topology) key(describe func(Group, Member) string) string {
+	var parts []string
+	for _, g := range t.Groups {
+		for _, m := range g.Members {
+			parts = append(parts, describe(g, m))
+		}
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, "\n")
 }

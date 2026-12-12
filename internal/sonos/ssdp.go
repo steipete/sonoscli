@@ -31,75 +31,90 @@ var ssdpListenUDP = func(network string, laddr *net.UDPAddr) (ssdpUDPConn, error
 	return net.ListenUDP(network, laddr)
 }
 
-var ssdpNow = time.Now
-
-func ssdpDiscover(ctx context.Context, timeout time.Duration) ([]ssdpResult, error) {
-	// SSDP M-SEARCH for Sonos ZonePlayer devices.
-	payload := strings.Join([]string{
+func ssdpDiscover(ctx context.Context, report func(ssdpResult)) error {
+	payload := []byte(strings.Join([]string{
 		"M-SEARCH * HTTP/1.1",
 		"HOST: 239.255.255.250:1900",
 		`MAN: "ssdp:discover"`,
 		"MX: 1",
 		"ST: urn:schemas-upnp-org:device:ZonePlayer:1",
 		"", "",
-	}, "\r\n")
+	}, "\r\n"))
 
-	conn, err := ssdpListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil
+		}
+		return err
+	}
+	conn, err := ssdpListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = conn.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
-	dst := &net.UDPAddr{IP: net.ParseIP("239.255.255.250"), Port: 1900}
-
-	// UDP is unreliable, send multiple times.
-	for i := 0; i < 3; i++ {
-		if _, err := conn.WriteToUDP([]byte(payload), dst); err != nil {
-			return nil, err
-		}
+	dst := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
+	nextSend := time.Now()
+	interval := 300 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		interval = min(interval, deadline.Sub(nextSend)/3)
 	}
-	slog.Debug("ssdp: sent M-SEARCH", "dst", dst.String())
 
-	deadline := ssdpNow().Add(timeout)
-	byLocation := map[string]ssdpResult{}
-
+	var sends int
+	var sent bool
+	var sendErr error
 	buf := make([]byte, 64*1024)
-Loop:
-	for !ssdpNow().After(deadline) {
-		select {
-		case <-ctx.Done():
-			// Treat DeadlineExceeded like a normal timeout so callers can fall back.
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				break Loop
+	for ctx.Err() == nil {
+		if sends < 3 && !time.Now().Before(nextSend) {
+			sends++
+			if _, err := conn.WriteToUDP(payload, dst); err != nil {
+				slog.Debug("ssdp: M-SEARCH send failed", "attempt", sends, "err", err)
+				sendErr = errors.Join(sendErr, err)
+			} else {
+				slog.Debug("ssdp: sent M-SEARCH", "attempt", sends, "dst", dst)
+				sent = true
 			}
-			return nil, ctx.Err()
-		default:
+			nextSend = time.Now().Add(interval)
+		}
+		if sends == 3 && !sent {
+			break
 		}
 
-		_ = conn.SetReadDeadline(ssdpNow().Add(200 * time.Millisecond))
+		if sends == 3 {
+			nextSend = time.Time{}
+		}
+		if err := conn.SetReadDeadline(nextSend); err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			return err
+		}
 		n, _, err := conn.ReadFromUDP(buf)
 		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			var nerr net.Error
 			if errors.As(err, &nerr) && nerr.Timeout() {
 				continue
 			}
-			// Some platforms can return spurious read errors while sockets are closing.
-			break
+			return err
 		}
-		msg := buf[:n]
-		res, ok := parseSSDPResponse(msg)
-		if !ok || res.Location == "" {
-			continue
+		if res, ok := parseSSDPResponse(buf[:n]); ok && res.Location != "" {
+			slog.Debug("ssdp: response", "location", res.Location, "usn", res.USN, "server", res.Server)
+			report(res)
 		}
-		slog.Debug("ssdp: response", "location", res.Location, "usn", res.USN, "server", res.Server)
-		byLocation[res.Location] = res
 	}
 
-	out := make([]ssdpResult, 0, len(byLocation))
-	for _, v := range byLocation {
-		out = append(out, v)
+	if err := ctx.Err(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return err
 	}
-	return out, nil
+	if !sent {
+		return sendErr
+	}
+	return nil
 }
 
 func parseSSDPResponse(b []byte) (ssdpResult, bool) {

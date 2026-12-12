@@ -14,10 +14,6 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type sceneTopologyGetter interface {
-	GetTopology(ctx context.Context) (sonos.Topology, error)
-}
-
 type sceneSpeakerClient interface {
 	LeaveGroup(ctx context.Context) error
 	JoinGroup(ctx context.Context, coordinatorUUID string) error
@@ -31,26 +27,8 @@ var newSceneStore = func() (scenes.Store, error) {
 	return scenes.NewFileStore()
 }
 
-var newSceneTopologyGetter = func(ctx context.Context, timeout time.Duration) (sceneTopologyGetter, error) {
-	devs, err := sonos.Discover(ctx, sonos.DiscoverOptions{Timeout: timeout})
-	if err != nil {
-		return nil, err
-	}
-	if len(devs) == 0 {
-		return nil, errors.New("no speakers found")
-	}
-	return sonos.NewClient(devs[0].IP, timeout), nil
-}
-
 var newSceneSpeakerClient = func(ip string, timeout time.Duration) sceneSpeakerClient {
 	return sonos.NewClient(ip, timeout)
-}
-
-func sceneTopologyClient(ctx context.Context, flags *rootFlags) (sceneTopologyGetter, error) {
-	if strings.TrimSpace(flags.IP) != "" {
-		return sonos.NewClient(strings.TrimSpace(flags.IP), flags.Timeout), nil
-	}
-	return newSceneTopologyGetter(ctx, flags.Timeout)
 }
 
 func newSceneCmd(flags *rootFlags) *cobra.Command {
@@ -123,11 +101,7 @@ func newSceneSaveCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			tg, err := sceneTopologyClient(cmd.Context(), flags)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
+			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
@@ -229,11 +203,7 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("scene not found: " + name)
 			}
 
-			tg, err := sceneTopologyClient(cmd.Context(), flags)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
+			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
@@ -241,17 +211,11 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 			onlyName := strings.TrimSpace(only)
 			var onlyUUID string
 			if onlyName != "" {
-				mem, ok := top.FindByName(onlyName)
-				if !ok {
-					for k, v := range top.ByName {
-						if strings.EqualFold(k, onlyName) {
-							mem = v
-							ok = true
-							break
-						}
-					}
+				mem, err := top.FindRoom(onlyName)
+				if err != nil {
+					return fmt.Errorf("--only: %w", err)
 				}
-				if !ok || mem.UUID == "" {
+				if mem.UUID == "" {
 					return errors.New("speaker not found for --only: " + onlyName)
 				}
 				if !mem.IsVisible {

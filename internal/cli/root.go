@@ -36,8 +36,9 @@ func Execute() error {
 }
 
 var (
-	newSonosClient = sonos.NewClient
-	sonosDiscover  = sonos.Discover
+	newSonosClient   = sonos.NewClient
+	sonosDiscover    = sonos.Discover
+	discoverTopology = sonos.DiscoverTopology
 )
 
 var loadAppConfig = func() (appconfig.Config, error) {
@@ -175,11 +176,7 @@ func nameFlagCompletion(flags *rootFlags) func(*cobra.Command, []string, string)
 			filtered = append(filtered, name)
 		}
 		sort.Strings(filtered)
-		out := make([]string, 0, len(filtered))
-		for _, name := range filtered {
-			out = append(out, escapeBashCompletionValue(name))
-		}
-		return out, cobra.ShellCompDirectiveNoFileComp
+		return filtered, cobra.ShellCompDirectiveNoFileComp
 	}
 }
 
@@ -195,15 +192,6 @@ func extractDeviceNames(devs []sonos.Device) []string {
 	return out
 }
 
-func escapeBashCompletionValue(value string) string {
-	// Cobra's bash completion uses `compgen -W`, which is whitespace-delimited.
-	// Escaping spaces keeps multi-word speaker names intact (e.g. "Living Room").
-	value = strings.ReplaceAll(value, `\`, `\\`)
-	value = strings.ReplaceAll(value, " ", `\ `)
-	value = strings.ReplaceAll(value, "\t", `\	`)
-	return value
-}
-
 func completionTimeoutForFlags(flags *rootFlags) time.Duration {
 	const maxCompletionTimeout = 1 * time.Second
 
@@ -216,54 +204,78 @@ func completionTimeoutForFlags(flags *rootFlags) time.Duration {
 	return maxCompletionTimeout
 }
 
+func (flags *rootFlags) target() string {
+	if ip := strings.TrimSpace(flags.IP); ip != "" {
+		return ip
+	}
+	return strings.TrimSpace(flags.Name)
+}
+
 func validateTarget(flags *rootFlags) error {
-	if flags.IP == "" && flags.Name == "" {
+	if flags.target() == "" {
 		return errors.New("provide --ip or --name (or run `sonos discover`)")
 	}
 	return nil
 }
 
-func resolveTargetCoordinatorIP(ctx context.Context, flags *rootFlags) (string, error) {
+func getTopology(ctx context.Context, flags *rootFlags, names ...string) (sonos.Topology, error) {
+	if ip := strings.TrimSpace(flags.IP); ip != "" {
+		return newSonosClient(ip, flags.Timeout).GetTopology(ctx)
+	}
+	opts := sonos.TopologyOptions{Timeout: flags.Timeout}
+	var targets []string
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			targets = append(targets, name)
+		}
+	}
+	if len(targets) > 0 {
+		opts.Match = func(top sonos.Topology) bool {
+			for _, name := range targets {
+				if !top.HasRoomName(name) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return discoverTopology(ctx, opts)
+}
+
+func resolveRoomIPs(ctx context.Context, flags *rootFlags) (speakerIP, coordinatorIP string, err error) {
 	if err := validateTarget(flags); err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	// If IP is provided, attempt to resolve to coordinator, but fall back.
-	if flags.IP != "" {
-		c := newSonosClient(flags.IP, flags.Timeout)
-		top, err := c.GetTopology(ctx)
-		if err != nil {
-			return flags.IP, nil //nolint:nilerr // best-effort coordinator lookup; explicit IP remains a valid fallback.
-		}
-		if coordIP, ok := top.CoordinatorIPFor(flags.IP); ok {
-			return coordIP, nil
-		}
-		return flags.IP, nil
-	}
-
-	// Name-based selection: discover a speaker, then use topology.
-	devs, err := sonosDiscover(ctx, sonos.DiscoverOptions{Timeout: flags.Timeout})
+	top, err := getTopology(ctx, flags, flags.Name)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		if ip := strings.TrimSpace(flags.IP); ip != "" {
+			return ip, ip, nil //nolint:nilerr // An explicit IP is the fallback when topology is unavailable.
+		}
+		return "", "", err
 	}
-	if len(devs) == 0 {
-		return "", errors.New("no speakers found")
+	if ip := strings.TrimSpace(flags.IP); ip != "" {
+		return ip, coordinatorFor(top, ip), nil
 	}
-
-	c := newSonosClient(devs[0].IP, flags.Timeout)
-	top, err := c.GetTopology(ctx)
+	room, err := top.FindRoom(flags.target())
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	coordIP, ok := top.CoordinatorIPForName(flags.Name)
-	if !ok {
-		return "", errors.New("speaker name not found in topology: " + flags.Name)
+	return room.IP, coordinatorFor(top, room.IP), nil
+}
+
+func coordinatorFor(top sonos.Topology, ip string) string {
+	if group, ok := top.GroupForIP(ip); ok && group.Coordinator.IP != "" {
+		return group.Coordinator.IP
 	}
-	return coordIP, nil
+	return ip
 }
 
 func coordinatorClient(ctx context.Context, flags *rootFlags) (*sonos.Client, error) {
-	ip, err := resolveTargetCoordinatorIP(ctx, flags)
+	_, ip, err := resolveRoomIPs(ctx, flags)
 	if err != nil {
 		return nil, err
 	}

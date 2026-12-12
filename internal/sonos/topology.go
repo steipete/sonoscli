@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"net"
+	"slices"
 	"strings"
 )
 
@@ -24,10 +26,8 @@ type Group struct {
 
 type Topology struct {
 	Groups      []Group           `json:"groups"`
-	ByName      map[string]Member `json:"-"`
 	ByIP        map[string]Member `json:"-"`
-	byUUID      map[string]Member
-	coordByUUID map[string]Member
+	ResponderIP string            `json:"-"`
 }
 
 func (c *Client) GetTopology(ctx context.Context) (Topology, error) {
@@ -76,35 +76,7 @@ func parseZoneGroupStateXML(payload string) (Topology, error) {
 		groups = env.ZoneGroups.Groups
 	}
 
-	t := Topology{
-		ByName:      map[string]Member{},
-		ByIP:        map[string]Member{},
-		byUUID:      map[string]Member{},
-		coordByUUID: map[string]Member{},
-	}
-
-	setByName := func(mem Member) {
-		if mem.Name == "" {
-			return
-		}
-		existing, ok := t.ByName[mem.Name]
-		if !ok {
-			t.ByName[mem.Name] = mem
-			return
-		}
-		// Prefer visible rooms over invisible/bonded devices (satellites, subs, etc).
-		if existing.IsVisible && !mem.IsVisible {
-			return
-		}
-		if !existing.IsVisible && mem.IsVisible {
-			t.ByName[mem.Name] = mem
-			return
-		}
-		// If both have the same visibility, prefer a coordinator entry.
-		if mem.IsCoordinator && !existing.IsCoordinator {
-			t.ByName[mem.Name] = mem
-		}
-	}
+	t := Topology{ByIP: map[string]Member{}}
 
 	for _, g := range groups {
 		members := make([]Member, 0, len(g.Members))
@@ -116,11 +88,7 @@ func parseZoneGroupStateXML(payload string) (Topology, error) {
 					coordinator = mem
 				}
 				members = append(members, mem)
-				setByName(mem)
 				t.ByIP[mem.IP] = mem
-				if mem.UUID != "" {
-					t.byUUID[mem.UUID] = mem
-				}
 			}
 
 			// Include nested satellites (and other nested members) if present.
@@ -132,11 +100,7 @@ func parseZoneGroupStateXML(payload string) (Topology, error) {
 				// Satellites cannot be coordinators.
 				smem.IsCoordinator = false
 				members = append(members, smem)
-				setByName(smem)
 				t.ByIP[smem.IP] = smem
-				if smem.UUID != "" {
-					t.byUUID[smem.UUID] = smem
-				}
 			}
 		}
 
@@ -144,9 +108,6 @@ func parseZoneGroupStateXML(payload string) (Topology, error) {
 		if coordinator.UUID == "" && len(members) > 0 {
 			coordinator = members[0]
 			coordinator.IsCoordinator = true
-		}
-		if coordinator.UUID != "" {
-			t.coordByUUID[coordinator.UUID] = coordinator
 		}
 
 		t.Groups = append(t.Groups, Group{
@@ -177,14 +138,67 @@ func toMember(groupCoordinatorUUID string, m zgsMember) (Member, bool) {
 	return mem, true
 }
 
-func (t Topology) FindByName(name string) (Member, bool) {
-	mem, ok := t.ByName[name]
-	return mem, ok
+func (t Topology) FindRoom(nameOrIP string) (Member, error) {
+	name := strings.TrimSpace(nameOrIP)
+	needle := strings.ToLower(name)
+	var best Member
+	var bestRank int
+	var matches []string
+	for _, g := range t.Groups {
+		for _, m := range g.Members {
+			if name != "" && m.IP == name {
+				return m, nil
+			}
+			if name == "" || !m.IsVisible {
+				continue
+			}
+			rank := 0
+			switch {
+			case m.Name == name:
+				rank = 3
+			case strings.EqualFold(m.Name, name):
+				rank = 2
+			case strings.Contains(strings.ToLower(m.Name), needle):
+				rank = 1
+				matches = append(matches, m.Name)
+			}
+			if rank > bestRank || rank != 0 && rank == bestRank && roomBefore(m, best) {
+				best, bestRank = m, rank
+			}
+		}
+	}
+	if net.ParseIP(name) != nil {
+		return Member{}, fmt.Errorf("speaker ip not found in topology: %s", name)
+	}
+	if bestRank == 1 && len(matches) > 1 {
+		slices.Sort(matches)
+		return Member{}, fmt.Errorf("ambiguous speaker name %q; matches: %s", name, strings.Join(matches, ", "))
+	}
+	if bestRank > 0 {
+		return best, nil
+	}
+	return Member{}, fmt.Errorf("speaker name not found in topology: %s", name)
 }
 
-func (t Topology) FindByIP(ip string) (Member, bool) {
-	mem, ok := t.ByIP[ip]
-	return mem, ok
+func roomBefore(a, b Member) bool {
+	if a.Name != b.Name {
+		return a.Name < b.Name
+	}
+	if a.IsCoordinator != b.IsCoordinator {
+		return a.IsCoordinator
+	}
+	return a.IP < b.IP
+}
+
+func (t Topology) HasRoomName(name string) bool {
+	for _, g := range t.Groups {
+		for _, m := range g.Members {
+			if m.IsVisible && strings.EqualFold(m.Name, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (t Topology) GroupForIP(ip string) (Group, bool) {
@@ -196,77 +210,4 @@ func (t Topology) GroupForIP(ip string) (Group, bool) {
 		}
 	}
 	return Group{}, false
-}
-
-func (t Topology) GroupForName(name string) (Group, bool) {
-	mem, ok := t.FindByName(name)
-	if !ok {
-		// Try case-insensitive match
-		for k, v := range t.ByName {
-			if strings.EqualFold(k, name) {
-				mem = v
-				ok = true
-				break
-			}
-		}
-	}
-	if !ok {
-		return Group{}, false
-	}
-	return t.GroupForIP(mem.IP)
-}
-
-func (t Topology) CoordinatorIPFor(ip string) (string, bool) {
-	// Find the group that contains this IP and return its coordinator IP.
-	for _, g := range t.Groups {
-		for _, m := range g.Members {
-			if m.IP == ip {
-				if g.Coordinator.IP != "" {
-					return g.Coordinator.IP, true
-				}
-				return ip, true
-			}
-		}
-	}
-	return "", false
-}
-
-func (t Topology) CoordinatorIPForName(name string) (string, bool) {
-	mem, ok := t.FindByName(name)
-	if !ok {
-		// Try case-insensitive match
-		for k, v := range t.ByName {
-			if strings.EqualFold(k, name) {
-				mem = v
-				ok = true
-				break
-			}
-		}
-	}
-	if !ok {
-		return "", false
-	}
-	return t.CoordinatorIPFor(mem.IP)
-}
-
-func (t Topology) CoordinatorUUIDForIP(ip string) (string, bool) {
-	g, ok := t.GroupForIP(ip)
-	if !ok {
-		return "", false
-	}
-	if g.Coordinator.UUID == "" {
-		return "", false
-	}
-	return g.Coordinator.UUID, true
-}
-
-func (t Topology) CoordinatorUUIDForName(name string) (string, bool) {
-	g, ok := t.GroupForName(name)
-	if !ok {
-		return "", false
-	}
-	if g.Coordinator.UUID == "" {
-		return "", false
-	}
-	return g.Coordinator.UUID, true
 }

@@ -2,8 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/sonos"
@@ -148,4 +151,43 @@ func TestStatusJSONIncludesNowPlaying(t *testing.T) {
 	if !strings.Contains(s, "\"albumArtURL\": \"http://192.168.1.50:1400/getaa?s=1") || !strings.Contains(s, "u=abc") {
 		t.Fatalf("missing albumArtURL: %s", s)
 	}
+}
+
+func TestStatusReturnsFirstErrorFromFiveConcurrentReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connRefused := errors.New("connection refused")
+		started := make(chan struct{}, 5)
+		release := make(chan struct{})
+		stubSonosHTTP(t, func(r *http.Request) (*http.Response, error) {
+			if r.URL.Hostname() != testDenIP {
+				t.Errorf("status read from %s, want %s", r.URL.Hostname(), testDenIP)
+			}
+			if !strings.Contains(r.Header.Get("SOAPACTION"), "#GetZoneGroupState") {
+				started <- struct{}{}
+				<-release
+			}
+			return nil, connRefused
+		})
+
+		cmd := newStatusCmd(&rootFlags{IP: testDenIP, Format: formatJSON, Timeout: time.Second})
+		cmd.SetArgs([]string{})
+		var out captureWriter
+		cmd.SetOut(&out)
+		cmd.SetErr(newDiscardWriter())
+		done := make(chan error, 1)
+		go func() { done <- cmd.ExecuteContext(t.Context()) }()
+		synctest.Wait()
+		if len(started) != 5 {
+			t.Errorf("only %d status reads started before the first read finished", len(started))
+		}
+		close(release)
+
+		err := <-done
+		if !errors.Is(err, connRefused) || !strings.HasPrefix(err.Error(), "get device description:") || strings.Count(err.Error(), connRefused.Error()) != 1 {
+			t.Fatalf("status error = %v", err)
+		}
+		if out.String() != "" {
+			t.Fatalf("failed status emitted output: %s", out.String())
+		}
+	})
 }

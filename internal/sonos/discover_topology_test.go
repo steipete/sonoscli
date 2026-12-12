@@ -2,124 +2,270 @@ package sonos
 
 import (
 	"context"
-	"net/http"
+	"errors"
+	"net"
+	"runtime"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func TestDiscoverViaTopologyFromIP(t *testing.T) {
-	oldNewClient := newClientForDiscover
-	t.Cleanup(func() { newClientForDiscover = oldNewClient })
-
-	zgs := `<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_OFFICE1400" ID="RINCON_OFFICE1400:1">` +
-		`<ZoneGroupMember ZoneName="Office" UUID="RINCON_OFFICE1400" Location="http://10.0.0.10:1400/xml/device_description.xml" Invisible="0" />` +
-		`<ZoneGroupMember ZoneName="Pantry" UUID="RINCON_PANTRY1400" Location="http://10.0.0.11:1400/xml/device_description.xml" Invisible="1" />` +
-		`<ZoneGroupMember ZoneName="" UUID="RINCON_EMPTY1400" Location="http://10.0.0.12:1400/xml/device_description.xml" Invisible="0" />` +
-		`</ZoneGroup></ZoneGroups></ZoneGroupState>`
-
-	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		if got := r.Header.Get("SOAPACTION"); !strings.Contains(got, "ZoneGroupTopology:1#GetZoneGroupState") {
-			t.Fatalf("SOAPACTION: %q", got)
-		}
-		return httpResponse(200, `<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:GetZoneGroupStateResponse xmlns:u="urn:schemas-upnp-org:service:ZoneGroupTopology:1">
-      <ZoneGroupState><![CDATA[`+zgs+`]]></ZoneGroupState>
-    </u:GetZoneGroupStateResponse>
-  </s:Body>
-</s:Envelope>`), nil
+func stubTopologyDiscovery(t *testing.T, search func(context.Context, func(ssdpResult)) error, query func(context.Context, string, time.Duration) (Topology, error)) {
+	t.Helper()
+	oldSearch, oldScan, oldQuery := ssdpDiscoverFunc, scanAnySpeakerIPFunc, queryTopology
+	t.Cleanup(func() {
+		ssdpDiscoverFunc, scanAnySpeakerIPFunc, queryTopology = oldSearch, oldScan, oldQuery
 	})
-
-	newClientForDiscover = func(ip string, timeout time.Duration) *Client {
-		return &Client{
-			IP:   ip,
-			Port: 1400,
-			HTTP: &http.Client{Timeout: timeout, Transport: rt},
-		}
-	}
-
-	ctx := context.Background()
-
-	visible, err := discoverViaTopologyFromIP(ctx, time.Second, "192.0.2.1", false)
-	if err != nil {
-		t.Fatalf("discoverViaTopologyFromIP: %v", err)
-	}
-	if len(visible) != 2 {
-		t.Fatalf("expected 2 visible devices, got %d: %#v", len(visible), visible)
-	}
-	if visible[0].Name != "10.0.0.12" || visible[1].Name != "Office" {
-		t.Fatalf("unexpected sort/name fallback: %#v", visible)
-	}
-
-	all, err := discoverViaTopologyFromIP(ctx, time.Second, "192.0.2.1", true)
-	if err != nil {
-		t.Fatalf("discoverViaTopologyFromIP includeInvisible: %v", err)
-	}
-	if len(all) != 3 {
-		t.Fatalf("expected 3 devices, got %d: %#v", len(all), all)
+	ssdpDiscoverFunc = search
+	queryTopology = query
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) {
+		t.Error("unexpected subnet scan")
+		return "", errNoSubnetSpeaker
 	}
 }
 
-func TestDiscoverViaTopology_PrefersLargestCandidate(t *testing.T) {
-	oldNewClient := newClientForDiscover
-	t.Cleanup(func() { newClientForDiscover = oldNewClient })
-
-	newClientForDiscover = func(ip string, timeout time.Duration) *Client {
-		var zgs string
-		switch ip {
-		case "10.0.0.1":
-			zgs = `<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_KITCHEN1400" ID="RINCON_KITCHEN1400:1">` +
-				`<ZoneGroupMember ZoneName="Kitchen" UUID="RINCON_KITCHEN1400" Location="http://10.0.0.1:1400/xml/device_description.xml" Invisible="0" />` +
-				`</ZoneGroup></ZoneGroups></ZoneGroupState>`
-		default:
-			zgs = `<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_KITCHEN1400" ID="RINCON_KITCHEN1400:1">` +
-				`<ZoneGroupMember ZoneName="Kitchen" UUID="RINCON_KITCHEN1400" Location="http://10.0.0.1:1400/xml/device_description.xml" Invisible="0" />` +
-				`<ZoneGroupMember ZoneName="Living Room" UUID="RINCON_LIVING1400" Location="http://10.0.0.2:1400/xml/device_description.xml" Invisible="0" />` +
-				`</ZoneGroup></ZoneGroups></ZoneGroupState>`
+func respondFrom(ips ...string) func(context.Context, func(ssdpResult)) error {
+	return func(_ context.Context, report func(ssdpResult)) error {
+		for _, ip := range ips {
+			report(ssdpResult{Location: "http://" + ip + ":1400/xml/device_description.xml"})
 		}
+		return nil
+	}
+}
 
-		rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			if got := r.Header.Get("SOAPACTION"); !strings.Contains(got, "ZoneGroupTopology:1#GetZoneGroupState") {
-				t.Fatalf("SOAPACTION: %q", got)
+func testTopology(members ...Member) Topology {
+	return Topology{Groups: []Group{{Members: members}}}
+}
+
+func TestDiscoverTopologyReturnsEarlyOnlyFromAuthoritativeResponder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const orphanIP = "192.0.2.5"
+		const denIP = "192.0.2.10"
+		orphan := Member{IP: orphanIP, Name: "Sub"}
+		den := Member{IP: denIP, Name: "Den", IsVisible: true}
+		ghost := Member{IP: "192.0.2.13", Name: "Ghost", IsVisible: true}
+		firstAnswer := make(chan struct{})
+		stubTopologyDiscovery(t, func(ctx context.Context, report func(ssdpResult)) error {
+			_ = respondFrom(orphanIP)(ctx, report)
+			<-firstAnswer
+			time.Sleep(10 * time.Millisecond)
+			_ = respondFrom(denIP)(ctx, report)
+			<-ctx.Done()
+			return nil
+		}, func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
+			if ip == orphanIP {
+				close(firstAnswer)
+				return testTopology(orphan, den, ghost), nil
 			}
-			return httpResponse(200, `<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:GetZoneGroupStateResponse xmlns:u="urn:schemas-upnp-org:service:ZoneGroupTopology:1">
-      <ZoneGroupState><![CDATA[`+zgs+`]]></ZoneGroupState>
-    </u:GetZoneGroupStateResponse>
-  </s:Body>
-</s:Envelope>`), nil
+			return testTopology(den, orphan), nil
 		})
 
-		return &Client{
-			IP:   ip,
-			Port: 1400,
-			HTTP: &http.Client{Timeout: timeout, Transport: rt},
+		start := time.Now()
+		top, err := DiscoverTopology(t.Context(), TopologyOptions{
+			Match: func(top Topology) bool { return top.HasRoomName("den") },
+		})
+		if err != nil || top.ResponderIP != denIP || time.Since(start) != 10*time.Millisecond {
+			t.Fatalf("DiscoverTopology = %+v, %v after %s", top, err, time.Since(start))
 		}
-	}
+	})
+}
 
-	results := []ssdpResult{
-		{Location: "http://10.0.0.1:1400/xml/device_description.xml"},
-		{Location: "http://10.0.0.2:1400/xml/device_description.xml"},
-	}
+func TestDiscoverTopologyPrefersAgreementOverLargerSet(t *testing.T) {
+	den := Member{IP: "192.0.2.10", Name: "Den", IsVisible: true}
+	kitchen := Member{IP: "192.0.2.11", Name: "Kitchen", IsVisible: true}
+	office := Member{IP: "192.0.2.12", Name: "Office", IsVisible: true}
+	living := Member{IP: "192.0.2.14", Name: "Living Room", IsVisible: true}
+	orphan := Member{IP: "192.0.2.5", Name: "Sub"}
+	ghost := Member{IP: "192.0.2.13", Name: "Ghost", IsVisible: true}
+	stable := testTopology(den, kitchen, office, living, orphan)
+	stale := testTopology(ghost, office, den, kitchen, living, orphan)
+	var mu sync.Mutex
+	calls := map[string]int{}
+	stubTopologyDiscovery(t, respondFrom(orphan.IP, den.IP, kitchen.IP, office.IP, office.IP),
+		func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			calls[ip]++
+			if ip == orphan.IP || ip == office.IP {
+				return stale, nil
+			}
+			return stable, nil
+		})
 
-	out, err := discoverViaTopology(context.Background(), 2*time.Second, results, false)
-	if err != nil {
-		t.Fatalf("discoverViaTopology: %v", err)
+	top, err := DiscoverTopology(t.Context(), TopologyOptions{})
+	if err != nil || top.ResponderIP != den.IP {
+		t.Fatalf("DiscoverTopology = %+v, %v", top, err)
 	}
-	if len(out) != 2 {
-		t.Fatalf("expected 2 devices, got %d: %#v", len(out), out)
+	if _, err := top.FindRoom("Ghost"); err == nil {
+		t.Fatal("stale members survived the vote")
 	}
-	if out[0].Name != "Kitchen" || out[1].Name != "Living Room" {
-		t.Fatalf("unexpected devices: %#v", out)
+	if calls[office.IP] != 1 {
+		t.Fatalf("duplicate responder queried %d times", calls[office.IP])
 	}
 }
 
-func TestDiscoverViaTopology_NoCandidates(t *testing.T) {
-	if _, err := discoverViaTopology(context.Background(), time.Second, nil, false); err == nil {
-		t.Fatalf("expected error")
+func TestDiscoverTopologyWaitsOnlyForGraceWhenAResponderHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const hangingIP = "192.0.2.10"
+		const goodIP = "192.0.2.11"
+		hangingCanceled := make(chan struct{})
+		stubTopologyDiscovery(t, func(ctx context.Context, report func(ssdpResult)) error {
+			_ = respondFrom(hangingIP, goodIP)(ctx, report)
+			<-ctx.Done()
+			return nil
+		}, func(ctx context.Context, ip string, _ time.Duration) (Topology, error) {
+			if ip == hangingIP {
+				<-ctx.Done()
+				close(hangingCanceled)
+				return Topology{}, ctx.Err()
+			}
+			return testTopology(Member{IP: goodIP, IsVisible: true}), nil
+		})
+
+		start := time.Now()
+		top, err := DiscoverTopology(t.Context(), TopologyOptions{})
+		if err != nil || top.ResponderIP != goodIP || time.Since(start) != 1750*time.Millisecond {
+			t.Fatalf("DiscoverTopology = %+v, %v after %s", top, err, time.Since(start))
+		}
+		<-hangingCanceled
+	})
+}
+
+func TestDiscoverTopologyKeepsWaitingWithoutAReplyAfterGrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const ip = "192.0.2.10"
+		stubTopologyDiscovery(t, func(ctx context.Context, report func(ssdpResult)) error {
+			_ = respondFrom(ip)(ctx, report)
+			<-ctx.Done()
+			return nil
+		}, func(context.Context, string, time.Duration) (Topology, error) {
+			time.Sleep(800 * time.Millisecond)
+			return testTopology(Member{IP: ip, IsVisible: true}), nil
+		})
+		top, err := DiscoverTopology(t.Context(), TopologyOptions{Timeout: time.Second})
+		if err != nil || top.ResponderIP != ip {
+			t.Fatalf("DiscoverTopology = %+v, %v", top, err)
+		}
+	})
+}
+
+func TestDiscoverTopologyFallsBackWhenEverySSDPSendFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const ip = "192.0.2.10"
+		conn := &fakeSSDPConn{closed: make(chan struct{}), sendError: func(int) error { return syscall.EHOSTUNREACH }}
+		fakeSSDPSocket(t, conn)
+		stubTopologyDiscovery(t, ssdpDiscover, func(_ context.Context, gotIP string, _ time.Duration) (Topology, error) {
+			if gotIP != ip {
+				return Topology{}, errors.New("wrong scanned IP")
+			}
+			return testTopology(Member{IP: ip, Name: "Den", IsVisible: true}), nil
+		})
+		scanAnySpeakerIPFunc = func(context.Context) (string, error) { return ip, nil }
+
+		top, err := DiscoverTopology(t.Context(), TopologyOptions{})
+		if err != nil || top.ResponderIP != ip || len(conn.writes) != 3 {
+			t.Fatalf("DiscoverTopology = %+v, %v, sends=%d", top, err, len(conn.writes))
+		}
+	})
+}
+
+func TestDiscoverTopologyTotalFailureAttachesTransportErrors(t *testing.T) {
+	scanErr := errors.New("interface enumeration failed")
+	sendErr := &net.OpError{Op: "write", Net: "udp", Err: syscall.EHOSTUNREACH}
+	stubTopologyDiscovery(t, func(context.Context, func(ssdpResult)) error { return sendErr }, nil)
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) { return "", scanErr }
+
+	_, err := DiscoverTopology(t.Context(), TopologyOptions{})
+	if !errors.Is(err, ErrNoSpeakers) || !errors.Is(err, sendErr) || !errors.Is(err, scanErr) {
+		t.Fatalf("missing wrapped errors: %v", err)
+	}
+	for _, want := range []string{"no speakers found", "SSDP", sendErr.Error(), "subnet scan", scanErr.Error()} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if runtime.GOOS == "darwin" && !strings.Contains(err.Error(), "System Settings > Privacy & Security > Local Network") {
+		t.Fatalf("missing macOS hint: %v", err)
+	}
+}
+
+func TestDiscoverTopologyCallerCancellationStopsSearchAndQueries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		queryCanceled, searchCanceled := make(chan struct{}), make(chan struct{})
+		stubTopologyDiscovery(t, func(ctx context.Context, report func(ssdpResult)) error {
+			_ = respondFrom("192.0.2.10")(ctx, report)
+			<-ctx.Done()
+			close(searchCanceled)
+			return ctx.Err()
+		}, func(ctx context.Context, _ string, _ time.Duration) (Topology, error) {
+			close(started)
+			<-ctx.Done()
+			close(queryCanceled)
+			return Topology{}, ctx.Err()
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			<-started
+			cancel()
+		}()
+		if _, err := DiscoverTopology(ctx, TopologyOptions{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancellation, got %v", err)
+		}
+		<-queryCanceled
+		<-searchCanceled
+	})
+}
+
+func TestDiscoverTopologyPrefersMajorityGrouping(t *testing.T) {
+	den := Member{IP: "192.0.2.9", Name: "Den", IsVisible: true}
+	kitchen := Member{IP: "192.0.2.11", Name: "Kitchen", IsVisible: true}
+	office := Member{IP: "192.0.2.12", Name: "Office", IsVisible: true}
+	stable := Topology{Groups: []Group{
+		{Coordinator: den, Members: []Member{den}},
+		{Coordinator: kitchen, Members: []Member{kitchen, office}},
+	}}
+	stale := Topology{Groups: []Group{
+		{Coordinator: kitchen, Members: []Member{kitchen, den, office}},
+	}}
+	stubTopologyDiscovery(t, respondFrom(den.IP, kitchen.IP, office.IP),
+		func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
+			if ip == den.IP {
+				return stale, nil
+			}
+			return stable, nil
+		})
+	top, err := DiscoverTopology(t.Context(), TopologyOptions{})
+	group, found := top.GroupForIP(den.IP)
+	if err != nil || !found || group.Coordinator.IP != den.IP || top.ResponderIP != kitchen.IP {
+		t.Fatalf("Den group = %+v, found=%t, error=%v, want the grouping two of three speakers report", group, found, err)
+	}
+}
+
+func TestDiscoverTopologyScansWhenOnlyAHiddenSpeakerAnswers(t *testing.T) {
+	den := Member{IP: "192.0.2.10", Name: "Den", IsVisible: true}
+	sub := Member{IP: "192.0.2.5", Name: "Sub"}
+	stubTopologyDiscovery(t, respondFrom(sub.IP),
+		func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
+			if ip == sub.IP {
+				return testTopology(sub), nil
+			}
+			return testTopology(den, sub), nil
+		})
+
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) { return den.IP, nil }
+	top, err := DiscoverTopology(t.Context(), TopologyOptions{})
+	if err != nil || top.ResponderIP != den.IP {
+		t.Fatalf("DiscoverTopology = %+v, %v, want the scanned room", top, err)
+	}
+
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) { return "", errNoSubnetSpeaker }
+	top, err = DiscoverTopology(t.Context(), TopologyOptions{})
+	if err != nil || top.ResponderIP != sub.IP {
+		t.Fatalf("DiscoverTopology = %+v, %v, want the hidden speaker as a last resort", top, err)
 	}
 }

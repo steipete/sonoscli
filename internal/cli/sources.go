@@ -81,37 +81,28 @@ func newLineInCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			c, err := newSourceClient(cmd.Context(), flags)
-			if err != nil {
-				return err
-			}
-
-			// Resolve the source UUID via topology.
-			tg, err := newTopologyGetter(cmd.Context(), flags.Timeout)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
-			if err != nil {
-				return err
-			}
-
+			ctx := cmd.Context()
 			source := strings.TrimSpace(from)
-			if source == "" {
-				// Default to the device the user targeted.
-				source = flags.Name
-				if source == "" {
-					source = flags.IP
-				}
-			}
-			mem, err := resolveMember(top, source, "")
+			top, err := getTopology(ctx, flags, flags.Name, source)
 			if err != nil {
 				return err
+			}
+			target, err := top.FindRoom(flags.target())
+			if err != nil {
+				return err
+			}
+			mem := target
+			if source != "" {
+				mem, err = top.FindRoom(source)
+				if err != nil {
+					return err
+				}
 			}
 			if mem.UUID == "" {
 				return errors.New("line-in source has no UUID in topology")
 			}
 
+			c := newSonosClient(coordinatorFor(top, target.IP), flags.Timeout)
 			uri := "x-rincon-stream:" + mem.UUID
 			if err := c.SetAVTransportURI(cmd.Context(), uri, ""); err != nil {
 				return err
@@ -138,26 +129,11 @@ func newTVCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			c, err := newSourceClient(cmd.Context(), flags)
+			top, err := getTopology(cmd.Context(), flags, flags.Name)
 			if err != nil {
 				return err
 			}
-
-			// Resolve UUID of the targeted device.
-			tg, err := newTopologyGetter(cmd.Context(), flags.Timeout)
-			if err != nil {
-				return err
-			}
-			top, err := tg.GetTopology(cmd.Context())
-			if err != nil {
-				return err
-			}
-
-			target := flags.Name
-			if target == "" {
-				target = flags.IP
-			}
-			mem, err := resolveMember(top, target, "")
+			mem, err := top.FindRoom(flags.target())
 			if err != nil {
 				return err
 			}
@@ -165,6 +141,7 @@ func newTVCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("target has no UUID in topology")
 			}
 
+			c := newSonosClient(coordinatorFor(top, mem.IP), flags.Timeout)
 			uri := "x-sonos-htastream:" + mem.UUID + ":spdif"
 			if err := c.SetAVTransportURI(cmd.Context(), uri, ""); err != nil {
 				return err

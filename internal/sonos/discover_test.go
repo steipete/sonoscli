@@ -4,161 +4,97 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"reflect"
 	"testing"
 	"time"
 )
 
-func TestPreferDeviceSet(t *testing.T) {
-	best := map[string]Device{
-		"1.1.1.1": {IP: "1.1.1.1", Name: "A"},
-	}
-
-	// Smaller candidate should be ignored.
-	best2 := preferDeviceSet(best, map[string]Device{})
-	if len(best2) != 1 {
-		t.Fatalf("expected best unchanged, got %d", len(best2))
-	}
-
-	// Larger candidate should replace.
-	candidateLarger := map[string]Device{
-		"2.2.2.2": {IP: "2.2.2.2", Name: "B"},
-		"3.3.3.3": {IP: "3.3.3.3", Name: "C"},
-	}
-	best3 := preferDeviceSet(best, candidateLarger)
-	if len(best3) != 2 || best3["2.2.2.2"].Name != "B" {
-		t.Fatalf("expected replace with candidate, got %#v", best3)
-	}
-
-	// Equal-size candidate should merge missing keys.
-	bestEqual := map[string]Device{
-		"10.0.0.1": {IP: "10.0.0.1", Name: "X"},
-		"10.0.0.2": {IP: "10.0.0.2", Name: "Y"},
-	}
-	candidateEqual := map[string]Device{
-		"10.0.0.2": {IP: "10.0.0.2", Name: "Y2"}, // existing key should not overwrite
-		"10.0.0.3": {IP: "10.0.0.3", Name: "Z"},
-	}
-	merged := preferDeviceSet(bestEqual, candidateEqual)
-	if len(merged) != 3 {
-		t.Fatalf("expected merge size 3, got %d", len(merged))
-	}
-	if merged["10.0.0.2"].Name != "Y" {
-		t.Fatalf("expected existing key preserved, got %q", merged["10.0.0.2"].Name)
-	}
-	if merged["10.0.0.3"].Name != "Z" {
-		t.Fatalf("expected new key added, got %#v", merged["10.0.0.3"])
-	}
-}
-
-func TestDiscoverFallsBackWhenSSDPDeadlineExceeded(t *testing.T) {
-	origSSDP := ssdpDiscoverFunc
-	origScan := scanAnySpeakerIPFunc
-	origTop := discoverViaTopologyFunc
-	origTopFromIP := discoverViaTopologyFromIPFunc
-	t.Cleanup(func() {
-		ssdpDiscoverFunc = origSSDP
-		scanAnySpeakerIPFunc = origScan
-		discoverViaTopologyFunc = origTop
-		discoverViaTopologyFromIPFunc = origTopFromIP
+func TestDiscoverReturnsSortedTopologyDevices(t *testing.T) {
+	const ip = "192.0.2.10"
+	stubTopologyDiscovery(t, respondFrom(ip), func(_ context.Context, _ string, timeout time.Duration) (Topology, error) {
+		if timeout != DefaultTimeout {
+			return Topology{}, errors.New("wrong default timeout")
+		}
+		return testTopology(
+			Member{IP: ip, Name: "Office", IsVisible: true},
+			Member{IP: "192.0.2.11", Name: "Sub"},
+			Member{IP: "192.0.2.12", IsVisible: true},
+		), nil
 	})
 
-	ssdpDiscoverFunc = func(ctx context.Context, timeout time.Duration) ([]ssdpResult, error) {
-		return nil, context.DeadlineExceeded
-	}
-	discoverViaTopologyFunc = func(ctx context.Context, timeout time.Duration, results []ssdpResult, includeInvisible bool) ([]Device, error) {
-		return nil, errors.New("no ssdp candidates")
-	}
-	scanAnySpeakerIPFunc = func(ctx context.Context, timeout time.Duration) (string, error) {
-		return "192.168.1.10", nil
-	}
-	discoverViaTopologyFromIPFunc = func(ctx context.Context, timeout time.Duration, ip string, includeInvisible bool) ([]Device, error) {
-		return []Device{{IP: ip, Name: "Office", UDN: "RINCON_x"}}, nil
-	}
-
-	devs, err := Discover(context.Background(), DiscoverOptions{Timeout: 3 * time.Second})
-	if err != nil {
-		t.Fatalf("Discover: %v", err)
-	}
-	if len(devs) != 1 || devs[0].Name != "Office" {
-		t.Fatalf("unexpected devices: %#v", devs)
+	for _, all := range []bool{false, true} {
+		devices, err := Discover(context.Background(), DiscoverOptions{IncludeInvisible: all})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []Device{{IP: "192.0.2.12", Name: "192.0.2.12"}, {IP: ip, Name: "Office"}}
+		if all {
+			want = append(want, Device{IP: "192.0.2.11", Name: "Sub"})
+		}
+		if !reflect.DeepEqual(devices, want) {
+			t.Fatalf("all=%t: got %v, want %v", all, devices, want)
+		}
 	}
 }
 
-func TestDiscoverUsesDefaultTimeout(t *testing.T) {
-	origSSDP := ssdpDiscoverFunc
-	origScan := scanAnySpeakerIPFunc
-	origTop := discoverViaTopologyFunc
-	t.Cleanup(func() {
-		ssdpDiscoverFunc = origSSDP
-		scanAnySpeakerIPFunc = origScan
-		discoverViaTopologyFunc = origTop
+func TestDiscoverFallsBackToDeviceDescriptions(t *testing.T) {
+	const ip = "192.0.2.10"
+	stubTopologyDiscovery(t, respondFrom(ip), func(context.Context, string, time.Duration) (Topology, error) {
+		return Topology{}, errors.New("topology unavailable")
 	})
-
-	ssdpDiscoverFunc = func(ctx context.Context, timeout time.Duration) ([]ssdpResult, error) {
-		return []ssdpResult{{Location: "http://192.168.1.10:1400/xml/device_description.xml"}}, nil
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) { return "", errNoSubnetSpeaker }
+	oldFetch := fetchDeviceDescriptionFunc
+	t.Cleanup(func() { fetchDeviceDescriptionFunc = oldFetch })
+	fetchDeviceDescriptionFunc = func(_ context.Context, _ *http.Client, location string) (string, string, string, error) {
+		if location != "http://"+ip+":1400/xml/device_description.xml" {
+			t.Fatalf("unexpected location %q", location)
+		}
+		return "Office", "RINCON_OFFICE1400", ip, nil
 	}
-	scanAnySpeakerIPFunc = func(ctx context.Context, timeout time.Duration) (string, error) {
-		t.Fatalf("unexpected scan fallback")
-		return "", nil
-	}
-	var got time.Duration
-	discoverViaTopologyFunc = func(ctx context.Context, timeout time.Duration, results []ssdpResult, includeInvisible bool) ([]Device, error) {
-		got = timeout
-		return []Device{{IP: "192.168.1.10", Name: "Office", UDN: "RINCON_x"}}, nil
-	}
-
-	devs, err := Discover(context.Background(), DiscoverOptions{})
-	if err != nil {
-		t.Fatalf("Discover: %v", err)
-	}
-	if got != DefaultTimeout {
-		t.Fatalf("timeout = %s, want %s", got, DefaultTimeout)
-	}
-	if len(devs) != 1 || devs[0].Name != "Office" {
-		t.Fatalf("unexpected devices: %#v", devs)
+	devices, err := Discover(context.Background(), DiscoverOptions{})
+	if err != nil || len(devices) != 1 || devices[0].Name != "Office" {
+		t.Fatalf("Discover = %v, %v", devices, err)
 	}
 }
 
-func TestSortDevices(t *testing.T) {
-	in := map[string]Device{
-		"2.2.2.2": {IP: "2.2.2.2", Name: "B"},
-		"1.1.1.1": {IP: "1.1.1.1", Name: "A"},
-		"1.1.1.2": {IP: "1.1.1.2", Name: "A"},
-	}
-	out := sortDevices(in)
-	if len(out) != 3 {
-		t.Fatalf("len: %d", len(out))
-	}
-	if out[0].Name != "A" || out[0].IP != "1.1.1.1" {
-		t.Fatalf("unexpected first: %+v", out[0])
-	}
-	if out[1].Name != "A" || out[1].IP != "1.1.1.2" {
-		t.Fatalf("unexpected second: %+v", out[1])
-	}
-	if out[2].Name != "B" || out[2].IP != "2.2.2.2" {
-		t.Fatalf("unexpected third: %+v", out[2])
+func TestDiscoverEmptyWithoutTransportError(t *testing.T) {
+	stubTopologyDiscovery(t, respondFrom(), nil)
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) { return "", errNoSubnetSpeaker }
+	devices, err := Discover(context.Background(), DiscoverOptions{})
+	if err != nil || devices == nil || len(devices) != 0 {
+		t.Fatalf("Discover = %#v, %v", devices, err)
 	}
 }
 
-func TestIPTo24PrefixAndIsPortOpen(t *testing.T) {
-	// ipTo24Prefix
-	if got := ipTo24Prefix(net.ParseIP("192.168.1.10")); got != "192.168.1" {
-		t.Fatalf("ipTo24Prefix: %q", got)
-	}
-	if got := ipTo24Prefix(net.ParseIP("::1")); got != "" {
-		t.Fatalf("ipTo24Prefix v6: %q", got)
-	}
-
+func TestIsPortOpen(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	if !isPortOpen("127.0.0.1", port, 200*time.Millisecond) {
-		t.Fatalf("expected port open")
+	if !isPortOpen(t.Context(), "127.0.0.1", port, 200*time.Millisecond) {
+		t.Error("expected port open")
 	}
 	_ = ln.Close()
-	if isPortOpen("127.0.0.1", port, 50*time.Millisecond) {
-		t.Fatalf("expected port closed after close")
+	if isPortOpen(t.Context(), "127.0.0.1", port, 50*time.Millisecond) {
+		t.Fatal("expected port closed after close")
+	}
+}
+
+func TestDiscoverFiltersInvisibleOnlyTopology(t *testing.T) {
+	orphan := Member{IP: "192.0.2.5", Name: "Sub"}
+	stubTopologyDiscovery(t, respondFrom(orphan.IP), func(context.Context, string, time.Duration) (Topology, error) {
+		return testTopology(orphan), nil
+	})
+	scanAnySpeakerIPFunc = func(context.Context) (string, error) { return "", errNoSubnetSpeaker }
+
+	devices, err := Discover(t.Context(), DiscoverOptions{})
+	if err != nil || devices == nil || len(devices) != 0 {
+		t.Fatalf("Discover = %#v, %v", devices, err)
+	}
+	devices, err = Discover(t.Context(), DiscoverOptions{IncludeInvisible: true})
+	if err != nil || len(devices) != 1 || devices[0].IP != orphan.IP {
+		t.Fatalf("Discover --all = %v, %v", devices, err)
 	}
 }

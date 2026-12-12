@@ -27,36 +27,28 @@ type smapiSearcher interface {
 	Search(ctx context.Context, category, term string, index, count int) (sonos.SMAPISearchResult, error)
 }
 
-var newSpotifyEnqueuer = func(ctx context.Context, flags *rootFlags) (spotifyEnqueuer, error) {
-	c, err := coordinatorClient(ctx, flags)
-	if err != nil {
-		return nil, err
-	}
-	return realSpotifyEnqueuer{c: c}, nil
+var newSpotifyEnqueuer = func(c *sonos.Client) spotifyEnqueuer {
+	return realSpotifyEnqueuer{c: c}
 }
 
-var newSMAPISearcher = func(ctx context.Context, flags *rootFlags, serviceName string) (smapiSearcher, sonos.MusicServiceDescriptor, *sonos.Client, error) {
-	speaker, err := anySpeakerClient(ctx, flags)
-	if err != nil {
-		return nil, sonos.MusicServiceDescriptor{}, nil, err
-	}
+var newSMAPISearcher = func(ctx context.Context, speaker *sonos.Client, serviceName string) (smapiSearcher, sonos.MusicServiceDescriptor, error) {
 	services, err := speaker.ListAvailableServices(ctx)
 	if err != nil {
-		return nil, sonos.MusicServiceDescriptor{}, nil, err
+		return nil, sonos.MusicServiceDescriptor{}, err
 	}
 	svc, err := findServiceByName(services, serviceName)
 	if err != nil {
-		return nil, sonos.MusicServiceDescriptor{}, nil, err
+		return nil, sonos.MusicServiceDescriptor{}, err
 	}
 	store, err := newSMAPITokenStore()
 	if err != nil {
-		return nil, sonos.MusicServiceDescriptor{}, nil, err
+		return nil, sonos.MusicServiceDescriptor{}, err
 	}
 	sm, err := sonos.NewSMAPIClient(ctx, speaker, svc, store)
 	if err != nil {
-		return nil, sonos.MusicServiceDescriptor{}, nil, err
+		return nil, sonos.MusicServiceDescriptor{}, err
 	}
-	return sm, svc, speaker, nil
+	return sm, svc, nil
 }
 
 func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
@@ -89,12 +81,14 @@ func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("--index must be >= 0")
 			}
 
-			enq, err := newSpotifyEnqueuer(ctx, flags)
+			target, err := resolveSMAPITarget(ctx, flags)
 			if err != nil {
 				return err
 			}
+			speaker := target.speaker
+			enq := newSpotifyEnqueuer(newSonosClient(target.coordinatorIP, flags.Timeout))
 
-			searcher, svc, speaker, err := newSMAPISearcher(ctx, flags, serviceName)
+			searcher, svc, err := newSMAPISearcher(ctx, speaker, serviceName)
 			if err != nil {
 				return err
 			}

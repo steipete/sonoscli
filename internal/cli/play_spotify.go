@@ -81,11 +81,12 @@ func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("--index must be >= 0")
 			}
 
-			speaker, coordinatorIP, err := smapiSpeaker(ctx, flags, true)
+			target, err := resolveSMAPITarget(ctx, flags)
 			if err != nil {
 				return err
 			}
-			enq := newSpotifyEnqueuer(newSonosClient(coordinatorIP, flags.Timeout))
+			speaker := target.speaker
+			enq := newSpotifyEnqueuer(newSonosClient(target.coordinatorIP, flags.Timeout))
 
 			searcher, svc, err := newSMAPISearcher(ctx, speaker, serviceName)
 			if err != nil {

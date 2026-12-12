@@ -203,12 +203,12 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("scene not found: " + name)
 			}
 
-			onlyName := strings.TrimSpace(only)
-			top, err := getTopology(cmd.Context(), flags, onlyName)
+			top, err := getTopology(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
 
+			onlyName := strings.TrimSpace(only)
 			var onlyUUID string
 			if onlyName != "" {
 				mem, err := top.FindRoom(onlyName)
@@ -218,7 +218,17 @@ func newSceneApplyCmd(flags *rootFlags) *cobra.Command {
 				if mem.UUID == "" {
 					return errors.New("speaker not found for --only: " + onlyName)
 				}
-				if !mem.IsVisible {
+				visible := mem.IsVisible
+				// A hidden exact name takes precedence over a visible substring for --only.
+				if mem.IP != onlyName && !strings.EqualFold(mem.Name, onlyName) {
+					for _, room := range top.ByIP {
+						if !room.IsVisible && strings.EqualFold(room.Name, onlyName) {
+							visible = false
+							break
+						}
+					}
+				}
+				if !visible {
 					return fmt.Errorf("--only %q is a bonded or hidden speaker, not a room", onlyName)
 				}
 				onlyUUID = mem.UUID

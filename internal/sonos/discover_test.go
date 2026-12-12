@@ -56,12 +56,6 @@ func TestDiscoverFallsBackToDeviceDescriptions(t *testing.T) {
 	if err != nil || len(devices) != 1 || devices[0].Name != "Office" {
 		t.Fatalf("Discover = %v, %v", devices, err)
 	}
-	for _, name := range []string{"", "oFFice", "off"} {
-		speaker, err := DiscoverSpeaker(t.Context(), DefaultTimeout, name)
-		if err != nil || speaker != ip {
-			t.Fatalf("DiscoverSpeaker(%q) = %s, %v", name, speaker, err)
-		}
-	}
 }
 
 func TestDiscoverEmptyWithoutTransportError(t *testing.T) {
@@ -88,31 +82,18 @@ func TestIsPortOpen(t *testing.T) {
 	}
 }
 
-func TestDiscoverScansWhenSSDPListsOnlyInvisibleRooms(t *testing.T) {
+func TestDiscoverFiltersInvisibleOnlyTopology(t *testing.T) {
 	orphan := Member{IP: "192.0.2.5", Name: "Sub"}
-	den := Member{IP: "192.0.2.10", Name: "Den", IsVisible: true}
-	stubTopologyDiscovery(t, respondFrom(orphan.IP), func(_ context.Context, ip string, _ time.Duration) (Topology, error) {
-		if ip == orphan.IP {
-			return testTopology(orphan), nil
-		}
-		return testTopology(den), nil
+	stubTopologyDiscovery(t, respondFrom(orphan.IP), func(context.Context, string, time.Duration) (Topology, error) {
+		return testTopology(orphan), nil
 	})
-	scans := 0
-	scanAnySpeakerIPFunc = func(context.Context) (string, error) {
-		scans++
-		return den.IP, nil
-	}
 
 	devices, err := Discover(t.Context(), DiscoverOptions{})
-	if err != nil || len(devices) != 1 || devices[0].IP != den.IP || scans != 1 {
-		t.Fatalf("Discover = %v, %v, scans=%d", devices, err, scans)
+	if err != nil || devices == nil || len(devices) != 0 {
+		t.Fatalf("Discover = %#v, %v", devices, err)
 	}
 	devices, err = Discover(t.Context(), DiscoverOptions{IncludeInvisible: true})
-	if err != nil || len(devices) != 1 || devices[0].IP != orphan.IP || scans != 1 {
-		t.Fatalf("Discover --all = %v, %v, scans=%d", devices, err, scans)
-	}
-	speaker, err := DiscoverSpeaker(t.Context(), DefaultTimeout, "")
-	if err != nil || speaker != den.IP || scans != 2 {
-		t.Fatalf("DiscoverSpeaker = %s, %v, scans=%d", speaker, err, scans)
+	if err != nil || len(devices) != 1 || devices[0].IP != orphan.IP {
+		t.Fatalf("Discover --all = %v, %v", devices, err)
 	}
 }

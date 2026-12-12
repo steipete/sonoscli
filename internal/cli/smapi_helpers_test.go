@@ -17,32 +17,40 @@ func TestSMAPISpeakerResolvesRoomAndCoordinator(t *testing.T) {
 		calls++
 		return testRoomTopology(), nil
 	}
+
+	target, err := resolveSMAPITarget(t.Context(), &rootFlags{Name: "De", Timeout: time.Second})
+	if err != nil || target.speaker.IP != testDenIP || target.coordinatorIP != testCoordinatorIP || calls != 1 {
+		t.Fatalf("named target = %+v, err = %v, calls = %d", target, err, calls)
+	}
+}
+
+func TestSMAPISpeakerUsesFirstAuthoritativeResponderWithoutTarget(t *testing.T) {
+	stubCLITopology(t, sonos.Topology{})
+	discoverTopology = func(_ context.Context, opts sonos.TopologyOptions) (sonos.Topology, error) {
+		top := sonos.Topology{ResponderIP: testDenIP}
+		if opts.Match == nil || !opts.Match(top) {
+			t.Error("untargeted SMAPI should accept any authoritative topology")
+		}
+		return top, nil
+	}
+
+	target, err := resolveSMAPITarget(t.Context(), &rootFlags{Timeout: time.Second})
+	if err != nil || target.speaker.IP != testDenIP {
+		t.Fatalf("untargeted speaker = %+v, err = %v", target, err)
+	}
+}
+
+func TestSMAPISpeakerFallsBackToExplicitIP(t *testing.T) {
+	stubDirectTopology(t, testKitchenIP)
 	stubSonosHTTP(t, func(r *http.Request) (*http.Response, error) {
-		t.Errorf("unexpected request: %s", r.URL)
-		return nil, errors.New("unexpected request")
+		if r.URL.Hostname() != testKitchenIP {
+			t.Errorf("unexpected topology request: %s", r.URL)
+		}
+		return nil, errors.New("topology unavailable")
 	})
 
-	c, coordinator, err := smapiSpeaker(t.Context(), &rootFlags{Name: "De", Timeout: time.Second}, true)
-	if err != nil || c.IP != testDenIP || coordinator != testCoordinatorIP || calls != 1 {
-		t.Fatalf("named speaker = %v, coordinator = %s, err = %v, calls = %d", c, coordinator, err, calls)
-	}
-	old := discoverSpeaker
-	t.Cleanup(func() { discoverSpeaker = old })
-	var readNames []string
-	discoverSpeaker = func(_ context.Context, _ time.Duration, name string) (string, error) {
-		readNames = append(readNames, name)
-		return testDenIP, nil
-	}
-	c, _, err = smapiSpeaker(t.Context(), &rootFlags{Timeout: time.Second}, false)
-	if err != nil || c.IP != testDenIP || calls != 1 {
-		t.Fatalf("unnamed speaker = %v, err = %v, calls = %d", c, err, calls)
-	}
-	c, _, err = smapiSpeaker(t.Context(), &rootFlags{Name: "Den", Timeout: time.Second}, false)
-	if err != nil || c.IP != testDenIP || calls != 1 || len(readNames) != 2 || readNames[0] != "" || readNames[1] != "Den" {
-		t.Fatalf("named service read = %v, err = %v, topology calls = %d, names = %v", c, err, calls, readNames)
-	}
-	c, _, err = smapiSpeaker(t.Context(), &rootFlags{IP: " " + testKitchenIP + " ", Timeout: time.Second}, false)
-	if err != nil || c.IP != testKitchenIP || calls != 1 {
-		t.Fatalf("explicit speaker = %v, err = %v, calls = %d", c, err, calls)
+	target, err := resolveSMAPITarget(t.Context(), &rootFlags{IP: " " + testKitchenIP + " ", Timeout: time.Second})
+	if err != nil || target.speaker.IP != testKitchenIP || target.coordinatorIP != testKitchenIP {
+		t.Fatalf("explicit target = %+v, err = %v", target, err)
 	}
 }

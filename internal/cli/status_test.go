@@ -153,7 +153,7 @@ func TestStatusJSONIncludesNowPlaying(t *testing.T) {
 	}
 }
 
-func TestStatusReturnsErrorsFromFiveConcurrentReads(t *testing.T) {
+func TestStatusReturnsFirstErrorFromFiveConcurrentReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		connRefused := errors.New("connection refused")
 		started := make(chan struct{}, 5)
@@ -183,7 +183,7 @@ func TestStatusReturnsErrorsFromFiveConcurrentReads(t *testing.T) {
 		close(release)
 
 		err := <-done
-		if !errors.Is(err, connRefused) || !strings.Contains(err.Error(), "get volume:") {
+		if !errors.Is(err, connRefused) || !strings.HasPrefix(err.Error(), "get device description:") || strings.Count(err.Error(), connRefused.Error()) != 1 {
 			t.Fatalf("status error = %v", err)
 		}
 		if out.String() != "" {

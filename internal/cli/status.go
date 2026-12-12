@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 
@@ -73,8 +72,10 @@ func newStatusCmd(flags *rootFlags) *cobra.Command {
 				readErrors[4] = readStatusField(ctx, "mute", c.GetMute, &mute)
 			})
 			wg.Wait()
-			if err := errors.Join(readErrors[:]...); err != nil {
-				return err
+			for _, err := range readErrors {
+				if err != nil {
+					return err
+				}
 			}
 
 			var nowPlaying *sonos.DIDLItem

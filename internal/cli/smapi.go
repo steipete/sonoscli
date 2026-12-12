@@ -30,23 +30,28 @@ func newSMAPICmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func smapiSpeaker(ctx context.Context, flags *rootFlags, playback bool) (*sonos.Client, string, error) {
-	if playback {
+type smapiTarget struct {
+	speaker       *sonos.Client
+	coordinatorIP string
+}
+
+func resolveSMAPITarget(ctx context.Context, flags *rootFlags) (smapiTarget, error) {
+	if flags.target() != "" {
 		ip, coordinatorIP, err := resolveRoomIPs(ctx, flags)
 		if err != nil {
-			return nil, "", err
+			return smapiTarget{}, err
 		}
-		return newSonosClient(ip, flags.Timeout), coordinatorIP, nil
+		return smapiTarget{newSonosClient(ip, flags.Timeout), coordinatorIP}, nil
 	}
-	ip := strings.TrimSpace(flags.IP)
-	if ip == "" {
-		var err error
-		ip, err = discoverSpeaker(ctx, flags.Timeout, strings.TrimSpace(flags.Name))
-		if err != nil {
-			return nil, "", err
-		}
+
+	top, err := discoverTopology(ctx, sonos.TopologyOptions{
+		Timeout: flags.Timeout,
+		Match:   func(sonos.Topology) bool { return true },
+	})
+	if err != nil {
+		return smapiTarget{}, err
 	}
-	return newSonosClient(ip, flags.Timeout), "", nil
+	return smapiTarget{speaker: newSonosClient(top.ResponderIP, flags.Timeout)}, nil
 }
 
 func newSMAPIServicesCmd(flags *rootFlags) *cobra.Command {
@@ -55,11 +60,11 @@ func newSMAPIServicesCmd(flags *rootFlags) *cobra.Command {
 		Short: "List available Sonos music services",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			c, _, err := smapiSpeaker(ctx, flags, false)
+			target, err := resolveSMAPITarget(ctx, flags)
 			if err != nil {
 				return err
 			}
-			services, err := c.ListAvailableServices(ctx)
+			services, err := target.speaker.ListAvailableServices(ctx)
 			if err != nil {
 				return err
 			}
@@ -69,7 +74,7 @@ func newSMAPIServicesCmd(flags *rootFlags) *cobra.Command {
 
 			if isJSON(flags) {
 				return writeJSON(cmd, map[string]any{
-					"speakerIP": c.IP,
+					"speakerIP": target.speaker.IP,
 					"services":  services,
 				})
 			}
@@ -91,10 +96,11 @@ func newSMAPICategoriesCmd(flags *rootFlags) *cobra.Command {
 		Short: "List SMAPI search categories for a service",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			speaker, _, err := smapiSpeaker(ctx, flags, false)
+			target, err := resolveSMAPITarget(ctx, flags)
 			if err != nil {
 				return err
 			}
+			speaker := target.speaker
 			services, err := speaker.ListAvailableServices(ctx)
 			if err != nil {
 				return err
@@ -189,10 +195,11 @@ func newSMAPIAuthBeginCmd(flags *rootFlags) *cobra.Command {
 		Short: "Start a music-service linking flow",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			speaker, _, err := smapiSpeaker(ctx, flags, false)
+			target, err := resolveSMAPITarget(ctx, flags)
 			if err != nil {
 				return err
 			}
+			speaker := target.speaker
 			services, err := speaker.ListAvailableServices(ctx)
 			if err != nil {
 				return err
@@ -257,10 +264,11 @@ func newSMAPIAuthCompleteCmd(flags *rootFlags) *cobra.Command {
 		Short: "Complete a music-service linking flow and store tokens",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			speaker, _, err := smapiSpeaker(ctx, flags, false)
+			target, err := resolveSMAPITarget(ctx, flags)
 			if err != nil {
 				return err
 			}
+			speaker := target.speaker
 			services, err := speaker.ListAvailableServices(ctx)
 			if err != nil {
 				return err
@@ -427,10 +435,11 @@ func newSMAPISearchCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			ctx := cmd.Context()
-			speaker, coordinatorIP, err := smapiSpeaker(ctx, flags, doOpen || doEnqueue)
+			target, err := resolveSMAPITarget(ctx, flags)
 			if err != nil {
 				return err
 			}
+			speaker := target.speaker
 			services, err := speaker.ListAvailableServices(ctx)
 			if err != nil {
 				return err
@@ -465,7 +474,7 @@ func newSMAPISearchCmd(flags *rootFlags) *cobra.Command {
 					return fmt.Errorf("--index %d out of range (got %d results)", index, len(flat))
 				}
 				selected := flat[index-1]
-				if err := enqueueSMAPISelection(ctx, newSonosClient(coordinatorIP, flags.Timeout), svc, selected, doOpen); err != nil {
+				if err := enqueueSMAPISelection(ctx, newSonosClient(target.coordinatorIP, flags.Timeout), svc, selected, doOpen); err != nil {
 					return err
 				}
 			}
@@ -546,10 +555,11 @@ func newSMAPIBrowseCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			ctx := cmd.Context()
-			speaker, coordinatorIP, err := smapiSpeaker(ctx, flags, doOpen || doEnqueue)
+			target, err := resolveSMAPITarget(ctx, flags)
 			if err != nil {
 				return err
 			}
+			speaker := target.speaker
 			services, err := speaker.ListAvailableServices(ctx)
 			if err != nil {
 				return err
@@ -583,7 +593,7 @@ func newSMAPIBrowseCmd(flags *rootFlags) *cobra.Command {
 					return fmt.Errorf("--index %d out of range (got %d results)", index, len(flat))
 				}
 				selected := flat[index-1]
-				if err := enqueueSMAPISelection(ctx, newSonosClient(coordinatorIP, flags.Timeout), svc, selected, doOpen); err != nil {
+				if err := enqueueSMAPISelection(ctx, newSonosClient(target.coordinatorIP, flags.Timeout), svc, selected, doOpen); err != nil {
 					return err
 				}
 			}

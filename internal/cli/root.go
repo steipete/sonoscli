@@ -39,7 +39,6 @@ var (
 	newSonosClient   = sonos.NewClient
 	sonosDiscover    = sonos.Discover
 	discoverTopology = sonos.DiscoverTopology
-	discoverSpeaker  = sonos.DiscoverSpeaker
 )
 
 var loadAppConfig = func() (appconfig.Config, error) {

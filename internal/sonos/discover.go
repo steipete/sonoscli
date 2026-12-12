@@ -1,18 +1,16 @@
 package sonos
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -38,17 +36,13 @@ var (
 	queryTopology              = func(ctx context.Context, ip string, timeout time.Duration) (Topology, error) {
 		return NewClient(ip, timeout).GetTopology(ctx)
 	}
-	localIPv4SubnetsFunc = localIPv4Subnets
-	isPortOpenFunc       = isPortOpen
-	netInterfacesFunc    = net.Interfaces
-	ifaceAddrsFunc       = func(iface net.Interface) ([]net.Addr, error) { return iface.Addrs() }
 )
 
 func DiscoverTopology(ctx context.Context, opts TopologyOptions) (Topology, error) {
 	timeout := discoveryTimeout(opts.Timeout)
 	opCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	top, _, err := discoverTopology(opCtx, timeout, opts.Match, false)
+	top, _, err := discoverTopology(opCtx, timeout, opts.Match)
 	if ctx.Err() != nil {
 		return Topology{}, ctx.Err()
 	}
@@ -56,23 +50,53 @@ func DiscoverTopology(ctx context.Context, opts TopologyOptions) (Topology, erro
 }
 
 func Discover(ctx context.Context, opts DiscoverOptions) ([]Device, error) {
-	top, devices, err := discoverDevices(ctx, TopologyOptions{Timeout: opts.Timeout}, !opts.IncludeInvisible)
-	if err != nil {
-		return nil, err
+	timeout := discoveryTimeout(opts.Timeout)
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	top, responses, err := discoverTopology(opCtx, timeout, nil)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	for _, g := range top.Groups {
-		for _, m := range g.Members {
-			if opts.IncludeInvisible || m.IsVisible {
-				devices[m.IP] = Device{IP: m.IP, Name: strings.TrimSpace(m.Name), UDN: m.UUID, Location: m.Location}
+	devices := make(map[string]Device)
+	if err == nil {
+		for _, g := range top.Groups {
+			for _, m := range g.Members {
+				if opts.IncludeInvisible || m.IsVisible {
+					devices[m.IP] = Device{IP: m.IP, Name: strings.TrimSpace(m.Name), UDN: m.UUID, Location: m.Location}
+				}
+			}
+		}
+	} else {
+		httpClient := defaultHTTPClient(timeout)
+		var descriptionErr error
+		for _, r := range responses {
+			if opCtx.Err() != nil {
+				break
+			}
+			name, udn, ip, err := fetchDeviceDescriptionFunc(opCtx, httpClient, r.Location)
+			if err != nil {
+				descriptionErr = err
+			} else if ip != "" {
+				devices[ip] = Device{IP: ip, Name: name, UDN: udn, Location: r.Location}
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if len(devices) == 0 {
+			if descriptionErr != nil {
+				return nil, fmt.Errorf("%w; device description: %w", err, descriptionErr)
+			}
+			if !errors.Is(err, errEmptyDiscovery) {
+				return nil, err
 			}
 		}
 	}
 
 	out := make([]Device, 0, len(devices))
 	for _, d := range devices {
-		if d.Name == "" {
-			d.Name = d.IP
-		}
+		d.Name = cmp.Or(d.Name, d.IP)
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -84,89 +108,6 @@ func Discover(ctx context.Context, opts DiscoverOptions) ([]Device, error) {
 	return out, nil
 }
 
-func DiscoverSpeaker(ctx context.Context, timeout time.Duration, name string) (string, error) {
-	opts := TopologyOptions{Timeout: timeout}
-	if name != "" {
-		opts.Match = func(top Topology) bool { return top.HasRoomName(name) }
-	}
-	top, devices, err := discoverDevices(ctx, opts, true)
-	if err != nil {
-		return "", err
-	}
-	if name != "" {
-		if len(devices) > 0 {
-			members := make([]Member, 0, len(devices))
-			for _, d := range devices {
-				members = append(members, Member{Name: d.Name, IP: d.IP, IsVisible: true})
-			}
-			top = Topology{Groups: []Group{{Members: members}}}
-		}
-		if top.ResponderIP == "" && len(devices) == 0 {
-			return "", ErrNoSpeakers
-		}
-		room, err := top.FindRoom(name)
-		return room.IP, err
-	}
-	if top.ResponderIP != "" {
-		return top.ResponderIP, nil
-	}
-	var speakerIP string
-	for ip := range devices {
-		if speakerIP == "" || ip < speakerIP {
-			speakerIP = ip
-		}
-	}
-	if speakerIP == "" {
-		return "", ErrNoSpeakers
-	}
-	return speakerIP, nil
-}
-
-func discoverDevices(ctx context.Context, opts TopologyOptions, visibleOnly bool) (Topology, map[string]Device, error) {
-	timeout := discoveryTimeout(opts.Timeout)
-	opCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	top, responses, err := discoverTopology(opCtx, timeout, opts.Match, visibleOnly)
-	if ctx.Err() != nil {
-		return Topology{}, nil, ctx.Err()
-	}
-	devices := make(map[string]Device)
-	if err == nil {
-		return top, devices, nil
-	}
-
-	httpClient := defaultHTTPClient(timeout)
-	var descriptionErr error
-	for _, response := range responses {
-		if opCtx.Err() != nil {
-			break
-		}
-		ip, _ := hostToIP(response.Location)
-		if _, knownInvisible := top.GroupForIP(ip); knownInvisible {
-			continue
-		}
-		name, udn, ip, err := fetchDeviceDescriptionFunc(opCtx, httpClient, response.Location)
-		if err != nil {
-			descriptionErr = err
-		} else if ip != "" {
-			devices[ip] = Device{IP: ip, Name: name, UDN: udn, Location: response.Location}
-		}
-	}
-	if ctx.Err() != nil {
-		return Topology{}, nil, ctx.Err()
-	}
-	if len(devices) == 0 {
-		if descriptionErr != nil {
-			return Topology{}, nil, fmt.Errorf("%w; device description: %w", err, descriptionErr)
-		}
-		if !errors.Is(err, errEmptyDiscovery) {
-			return Topology{}, nil, err
-		}
-	}
-	return Topology{}, devices, nil
-}
-
 func discoveryTimeout(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
 		return DefaultTimeout
@@ -174,20 +115,16 @@ func discoveryTimeout(timeout time.Duration) time.Duration {
 	return timeout
 }
 
-func discoverTopology(ctx context.Context, timeout time.Duration, match func(Topology) bool, visibleOnly bool) (Topology, []ssdpResult, error) {
+func discoverTopology(ctx context.Context, timeout time.Duration, match func(Topology) bool) (Topology, []ssdpResult, error) {
 	window := 1500 * time.Millisecond
 	if timeout <= 2*time.Second {
 		window = timeout / 2
 	}
 	search := searchTopologies(ctx, timeout, window, match)
-	var invisible Topology
 	if len(search.replies) > 0 {
-		top := chooseTopology(search.replies)
-		if !visibleOnly || hasVisibleMember(top) {
-			return top, nil, nil
-		}
-		invisible = top
+		return chooseTopology(search.replies), nil, nil
 	}
+
 	var ip string
 	scanErr := ctx.Err()
 	if scanErr == nil {
@@ -196,21 +133,16 @@ func discoverTopology(ctx context.Context, timeout time.Duration, match func(Top
 	if scanErr == nil {
 		top, err := queryTopology(ctx, ip, timeout)
 		if err == nil && hasTopologyMembers(top) {
-			if !visibleOnly || hasVisibleMember(top) {
-				top.ResponderIP = ip
-				return top, nil, nil
-			}
-			invisible.Groups = slices.Concat(invisible.Groups, top.Groups)
-			scanErr = errNoSubnetSpeaker
-		} else {
-			if err == nil {
-				err = errors.New("empty topology")
-			}
-			scanErr = fmt.Errorf("get topology from %s: %w", ip, err)
+			top.ResponderIP = ip
+			return top, nil, nil
 		}
+		if err == nil {
+			err = errors.New("empty topology")
+		}
+		scanErr = fmt.Errorf("get topology from %s: %w", ip, err)
 	}
 	if search.err == nil && search.topologyErr == nil && errors.Is(scanErr, errNoSubnetSpeaker) {
-		return invisible, search.responses, errEmptyDiscovery
+		return Topology{}, search.responses, errEmptyDiscovery
 	}
 	err := ErrNoSpeakers
 	if search.err != nil {
@@ -222,7 +154,7 @@ func discoverTopology(ctx context.Context, timeout time.Duration, match func(Top
 	if search.topologyErr != nil {
 		err = fmt.Errorf("%w; %w", err, search.topologyErr)
 	}
-	return invisible, search.responses, fmt.Errorf("%w; subnet scan: %w", err, scanErr)
+	return Topology{}, search.responses, fmt.Errorf("%w; subnet scan: %w", err, scanErr)
 }
 
 type topologyReply struct {
@@ -326,17 +258,6 @@ func hasTopologyMembers(top Topology) bool {
 	return false
 }
 
-func hasVisibleMember(top Topology) bool {
-	for _, g := range top.Groups {
-		for _, m := range g.Members {
-			if m.IsVisible {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func authoritative(top Topology) bool {
 	for _, g := range top.Groups {
 		for _, m := range g.Members {
@@ -363,179 +284,41 @@ func chooseTopology(replies []Topology) Topology {
 		return replies[0]
 	}
 	type vote struct {
-		set      string
-		grouping string
-		size     int
+		top  Topology
+		ip   netip.Addr
+		set  string
+		size int
 	}
-	setCounts := make(map[string]int)
-	groupingCounts := make(map[string]int)
+	counts := make(map[string]int)
 	votes := make([]vote, 0, len(replies))
 	for _, top := range replies {
-		var members, assignments []string
+		var members []string
 		for _, g := range top.Groups {
-			coordinator := memberID(g.Coordinator)
 			for _, m := range g.Members {
-				id := memberID(m)
-				members = append(members, id)
-				assignments = append(assignments, id+"\x00"+coordinator)
+				members = append(members, cmp.Or(m.UUID, m.IP))
 			}
 		}
 		slices.Sort(members)
 		members = slices.Compact(members)
-		slices.Sort(assignments)
 		set := strings.Join(members, "\x00")
-		grouping := strings.Join(slices.Compact(assignments), "\x01")
-		setCounts[set]++
-		groupingCounts[grouping]++
-		votes = append(votes, vote{set, grouping, len(members)})
+		counts[set]++
+		ip, _ := netip.ParseAddr(top.ResponderIP)
+		votes = append(votes, vote{top, ip.Unmap(), set, len(members)})
 	}
 
-	best := 0
-	for i, candidate := range votes {
-		current := votes[best]
-		switch {
-		case setCounts[candidate.set] != setCounts[current.set]:
-			if setCounts[candidate.set] > setCounts[current.set] {
-				best = i
-			}
-		case candidate.size != current.size:
-			if candidate.size > current.size {
-				best = i
-			}
-		case groupingCounts[candidate.grouping] != groupingCounts[current.grouping]:
-			if groupingCounts[candidate.grouping] > groupingCounts[current.grouping] {
-				best = i
-			}
-		case replies[i].ResponderIP < replies[best].ResponderIP:
-			best = i
+	return slices.MaxFunc(votes, func(a, b vote) int {
+		if order := cmp.Or(cmp.Compare(counts[a.set], counts[b.set]), cmp.Compare(a.size, b.size)); order != 0 {
+			return order
 		}
-	}
-	return replies[best]
-}
-
-func memberID(m Member) string {
-	if m.UUID != "" {
-		return m.UUID
-	}
-	return m.IP
-}
-
-func scanAnySpeakerIP(ctx context.Context) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	subnets, err := localIPv4SubnetsFunc()
-	if err != nil {
-		return "", err
-	}
-	if len(subnets) == 0 {
-		return "", errNoSubnetSpeaker
-	}
-	slog.Debug("discover: subnet scan start", "subnets", subnets)
-
-	scanCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	httpClient := defaultHTTPClient(2 * time.Second)
-	candidates := make(chan string)
-	found := make(chan string, 1)
-	var wg sync.WaitGroup
-	for range 128 {
-		wg.Go(func() {
-			for ip := range candidates {
-				if scanCtx.Err() != nil {
-					return
-				}
-				if !isPortOpenFunc(scanCtx, ip, 1400, 250*time.Millisecond) {
-					continue
-				}
-				location := fmt.Sprintf("http://%s:1400/xml/device_description.xml", ip)
-				if _, _, _, err := fetchDeviceDescriptionFunc(scanCtx, httpClient, location); err != nil {
-					continue
-				}
-				select {
-				case found <- ip:
-					stop()
-				default:
-				}
-				return
-			}
-		})
-	}
-
-	seen := map[netip.Addr]bool{}
-Scan:
-	for _, subnet := range subnets {
-		for ip := subnet.Addr().Next(); subnet.Contains(ip.Next()); ip = ip.Next() {
-			if seen[ip] {
-				continue
-			}
-			seen[ip] = true
-			select {
-			case candidates <- ip.String():
-			case <-scanCtx.Done():
-				break Scan
-			}
+		if a.ip.IsValid() && b.ip.IsValid() {
+			return b.ip.Compare(a.ip)
 		}
-	}
-	close(candidates)
-	wg.Wait()
-
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	select {
-	case ip := <-found:
-		return ip, nil
-	default:
-		return "", errNoSubnetSpeaker
-	}
-}
-
-func localIPv4Subnets() ([]netip.Prefix, error) {
-	ifaces, err := netInterfacesFunc()
-	if err != nil {
-		return nil, err
-	}
-	var local, linkLocal []netip.Prefix
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
-			continue
+		if a.ip.IsValid() {
+			return 1
 		}
-		addrs, err := ifaceAddrsFunc(iface)
-		if err != nil {
-			continue
+		if b.ip.IsValid() {
+			return -1
 		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip, ok := netip.AddrFromSlice(ipNet.IP)
-			bits, total := ipNet.Mask.Size()
-			if !ok || !ip.Unmap().Is4() || total != 32 || bits >= 31 {
-				continue
-			}
-			ip = ip.Unmap()
-			subnet := netip.PrefixFrom(ip, max(bits, 24)).Masked()
-			if ip.IsLinkLocalUnicast() {
-				linkLocal = append(linkLocal, subnet)
-			} else {
-				local = append(local, subnet)
-			}
-		}
-	}
-	if len(local) > 0 {
-		return local, nil
-	}
-	return linkLocal, nil
-}
-
-func isPortOpen(ctx context.Context, ip string, port int, timeout time.Duration) bool {
-	d := net.Dialer{Timeout: timeout}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
-	if err != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
+		return cmp.Compare(b.top.ResponderIP, a.top.ResponderIP)
+	}).top
 }

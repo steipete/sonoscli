@@ -692,6 +692,12 @@ func TestSceneApplyOnlyKeepsGroup(t *testing.T) {
 			return &fakeSceneStore{scenes: map[string]scenes.Scene{"Work": scene}}, nil
 		}
 		stubCLITopology(t, top)
+		discoverTopology = func(_ context.Context, opts sonos.TopologyOptions) (sonos.Topology, error) {
+			if opts.Match != nil {
+				t.Error("scene apply needs the full topology to find the saved coordinator")
+			}
+			return top, nil
+		}
 		newSceneSpeakerClient = func(ip string, timeout time.Duration) sceneSpeakerClient {
 			s := speakers[ip]
 			if s == nil {
@@ -781,7 +787,7 @@ func firstMute(scene scenes.Scene) bool {
 
 // An unbonded sub is its own group in the live topology but is not a room.
 func TestSceneIgnoresHiddenSpeakers(t *testing.T) {
-	room := sonos.Member{Name: "Den", IP: "192.168.1.10", UUID: "RINCON_DEN", IsCoordinator: true, IsVisible: true}
+	room := sonos.Member{Name: "Den Sub", IP: "192.168.1.10", UUID: "RINCON_DEN", IsCoordinator: true, IsVisible: true}
 	sub := sonos.Member{Name: "Sub", IP: "192.168.1.11", UUID: "RINCON_SUB", IsCoordinator: true}
 	top := sonos.Topology{
 		Groups: []sonos.Group{
@@ -820,9 +826,9 @@ func TestSceneIgnoresHiddenSpeakers(t *testing.T) {
 
 	store.scenes = map[string]scenes.Scene{"Quiet": store.put}
 	speakerCalls = 0
-	for _, target := range []string{"Sub", sub.IP} {
+	for _, target := range []string{"Sub", "sub", sub.IP} {
 		err := run("apply", "Quiet", "--only", target)
-		if err == nil || !(strings.Contains(err.Error(), "not found in topology") || strings.Contains(err.Error(), "not a room")) {
+		if err == nil || !strings.Contains(err.Error(), "not a room") {
 			t.Fatalf("apply --only %q: err = %v", target, err)
 		}
 		if speakerCalls != 0 {

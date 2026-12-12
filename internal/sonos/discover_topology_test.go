@@ -221,8 +221,8 @@ func TestDiscoverTopologyCallerCancellationStopsSearchAndQueries(t *testing.T) {
 	})
 }
 
-func TestDiscoverTopologyBreaksMemberSetTieByCoordinatorAgreement(t *testing.T) {
-	den := Member{IP: "192.0.2.10", Name: "Den", IsVisible: true}
+func TestDiscoverTopologyBreaksMemberSetTieByResponderIP(t *testing.T) {
+	den := Member{IP: "192.0.2.9", Name: "Den", IsVisible: true}
 	kitchen := Member{IP: "192.0.2.11", Name: "Kitchen", IsVisible: true}
 	office := Member{IP: "192.0.2.12", Name: "Office", IsVisible: true}
 	stable := Topology{Groups: []Group{
@@ -241,7 +241,7 @@ func TestDiscoverTopologyBreaksMemberSetTieByCoordinatorAgreement(t *testing.T) 
 		})
 	top, err := DiscoverTopology(t.Context(), TopologyOptions{})
 	group, found := top.GroupForIP(den.IP)
-	if err != nil || !found || group.Coordinator.IP != den.IP {
+	if err != nil || !found || group.Coordinator.IP != kitchen.IP || top.ResponderIP != den.IP {
 		t.Fatalf("Den group = %+v, found=%t, error=%v", group, found, err)
 	}
 }

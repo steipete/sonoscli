@@ -220,6 +220,13 @@ func startPreparationTestProxy(t *testing.T, ytDLP string) (*Server, string, fun
 		})
 	}
 	srv := NewServer(cfg)
+	baseURL, stop := startStreamTestProxy(t, srv)
+	return srv, baseURL, stop
+}
+
+func startStreamTestProxy(t *testing.T, srv *Server) (string, func()) {
+	t.Helper()
+	baseURL := "http://" + srv.cfg.Addr
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx) }()
@@ -235,14 +242,13 @@ func startPreparationTestProxy(t *testing.T, ytDLP string) (*Server, string, fun
 		}
 	})
 	t.Cleanup(stop)
-	baseURL := "http://" + addr
 	readyCtx, cancelReady := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelReady()
 	waitForPreparationTest(t, "proxy readiness", func() bool {
 		_, err := requestPreparationTestTrack(readyCtx, http.MethodHead, baseURL+HealthPath)
 		return err == nil
 	})
-	return srv, baseURL, stop
+	return baseURL, stop
 }
 
 func waitForPreparationTest(t *testing.T, what string, ready func() bool) {

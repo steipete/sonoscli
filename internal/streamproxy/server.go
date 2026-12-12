@@ -19,20 +19,24 @@ import (
 )
 
 type Server struct {
-	cfg        ServerConfig
-	mu         sync.Mutex
-	active     int
-	streams    sync.WaitGroup
-	lastActive time.Time
-	completed  map[string]bool
+	cfg             ServerConfig
+	silence         []byte
+	silenceInterval time.Duration
+	mu              sync.Mutex
+	active          int
+	streams         sync.WaitGroup
+	lastActive      time.Time
+	played          bool
+	completed       map[string]bool
 }
 
 func NewServer(cfg ServerConfig) *Server {
 	cfg = cfg.withDefaults()
 	return &Server{
-		cfg:        cfg,
-		lastActive: time.Now(),
-		completed:  make(map[string]bool),
+		cfg:             cfg,
+		silenceInterval: time.Second,
+		lastActive:      time.Now(),
+		completed:       make(map[string]bool),
 	}
 }
 
@@ -107,6 +111,11 @@ func (s *Server) Serve(ctx context.Context) error {
 	for i := range min(2, len(tracks)) {
 		prepare(i)
 	}
+	if silence, err := s.renderSilence(ctx); err != nil {
+		log.Printf("render stream lead-in: %v", err)
+	} else {
+		s.silence = silence
+	}
 	go s.shutdownWhenIdle(ctx, srv)
 
 	err = srv.Serve(ln)
@@ -178,12 +187,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	complete := s.allTracksCompleted()
-	s.mu.Unlock()
-	state := "serving"
-	if complete {
-		state = "complete"
+	state := HealthWaiting
+	switch {
+	case s.allTracksCompleted():
+		state = HealthComplete
+	case s.played:
+		state = HealthPlaying
 	}
+	s.mu.Unlock()
 	_, _ = io.WriteString(w, state)
 }
 
@@ -218,20 +229,8 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 	}()
 
 	log.Printf("client %q requested %s source=%q", r.RemoteAddr, track.Path, track.Source.URL) //nolint:gosec // diagnostic log only; values are quoted.
-	var infoPath string
-	if wait != nil {
-		infoPath = wait(r.Context())
-		if r.Context().Err() != nil {
-			return
-		}
-	}
-	media, err := s.startMedia(r.Context(), track.Source, infoPath)
-	if err != nil {
-		log.Print(err)
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	defer media.stop()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 
 	writer := io.Writer(w)
 	if hj, ok := w.(http.Hijacker); ok {
@@ -242,46 +241,73 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		defer context.AfterFunc(r.Context(), func() { _ = conn.Close() })()
+		defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 		s.writeRawHeaders(rw, track.Source, streamICY)
+		// net/http stops watching for disconnects after a hijack.
+		go func() {
+			_, _ = io.Copy(io.Discard, rw.Reader)
+			cancel()
+		}()
 		writer = conn
 	} else {
 		s.writeHeaders(w, track.Source, streamICY)
+		_ = http.NewResponseController(w).Flush()
 	}
 
-	audio := io.Reader(media.stdout)
-	if infoPath != "" {
-		buffered := bufio.NewReader(media.stdout)
-		if _, peekErr := buffered.Peek(1); errors.Is(peekErr, io.EOF) && r.Context().Err() == nil {
-			media.stop()
-			log.Printf("yt-dlp info download produced no audio; retrying %q", track.Source.URL)
-			media, err = s.startMedia(r.Context(), track.Source, "")
-			if err != nil {
-				log.Print(err)
-				return
-			}
-			defer media.stop()
-			buffered.Reset(media.stdout)
-		}
-		audio = buffered
+	ready := make(chan mediaResult, 1)
+	input := &leadInReader{ctx: ctx, ready: ready, silence: s.silence, interval: s.silenceInterval}
+	if len(s.silence) > 0 {
+		input.timer = time.NewTimer(input.interval)
 	}
+	go func() { ready <- s.awaitMedia(ctx, track.Source, wait) }()
+	defer func() {
+		cancel()
+		input.stop()
+	}()
 
-	var written int64
+	output := &playbackWriter{Writer: writer, input: input, srv: s}
 	var copyErr error
 	if streamICY {
-		written, copyErr = writeICY(writer, audio, track.Source.DisplayTitle(), track.Source.URL)
+		_, copyErr = writeICY(output, input, track.Source.DisplayTitle(), track.Source.URL)
 	} else {
-		written, copyErr = io.Copy(writer, audio)
+		_, copyErr = io.Copy(output, input)
 	}
 	if copyErr != nil {
 		log.Printf("client %q stream copy failed: %v", r.RemoteAddr, copyErr) //nolint:gosec // diagnostic log only; values are quoted.
 	}
-	complete := copyErr == nil && written > 0 && media.wait() == nil && r.Context().Err() == nil
+	complete := copyErr == nil && output.sent && input.result.media.wait() == nil && ctx.Err() == nil
 	log.Printf("client %q stream ended path=%s complete=%v", r.RemoteAddr, track.Path, complete) //nolint:gosec // diagnostic log only; values are quoted.
 	if complete {
 		s.mu.Lock()
 		s.completed[track.Path] = true
 		s.mu.Unlock()
+	}
+}
+
+func (s *Server) awaitMedia(ctx context.Context, source Source, wait func(context.Context) string) mediaResult {
+	var infoPath string
+	if wait != nil {
+		infoPath = wait(ctx)
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return mediaResult{err: err}
+		}
+		media, err := s.startMedia(ctx, source, infoPath)
+		if err != nil {
+			return mediaResult{err: err}
+		}
+		audio := bufio.NewReader(media.stdout)
+		if _, err := audio.Peek(1); err != nil {
+			media.stop()
+			if infoPath == "" || !errors.Is(err, io.EOF) || ctx.Err() != nil {
+				return mediaResult{err: err}
+			}
+			log.Printf("yt-dlp info download produced no audio; retrying %q", source.URL)
+			infoPath = ""
+			continue
+		}
+		return mediaResult{media: media, audio: audio}
 	}
 }
 

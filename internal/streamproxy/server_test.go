@@ -88,7 +88,7 @@ func TestHealthEndpointReportsAllTrackCompletions(t *testing.T) {
 
 	srv := NewServer(ServerConfig{HealthToken: "abc123", Tracks: []Track{{Path: "/first"}, {Path: "/second"}}})
 	for _, tc := range []struct{ completed, want string }{
-		{"/first", "serving"},
+		{"/first", "waiting"},
 		{"/second", "complete"},
 	} {
 		srv.completed[tc.completed] = true
@@ -317,8 +317,8 @@ func TestCompletionRequiresAudioAndSuccessfulFFmpeg(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ name, script, want string }{
-		{"empty", "exit 0", "serving"},
-		{"failed after output", "printf audio; exit 1", "serving"},
+		{"empty", "exit 0", "waiting"},
+		{"failed after output", "printf audio; exit 1", "playing"},
 		{"successful", "printf audio", "complete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -442,8 +442,8 @@ func TestHandleStreamErrors(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
 		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
-		if rec.Code != http.StatusBadGateway {
-			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
+		if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+			t.Fatalf("response = %d %q, want 200 and closed body", rec.Code, rec.Body.String())
 		}
 	})
 
@@ -455,8 +455,8 @@ func TestHandleStreamErrors(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
 		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
-		if rec.Code != http.StatusBadGateway {
-			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
+		if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+			t.Fatalf("response = %d %q, want 200 and closed body", rec.Code, rec.Body.String())
 		}
 	})
 
@@ -469,8 +469,8 @@ func TestHandleStreamErrors(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
 		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0], nil)
-		if rec.Code != http.StatusBadGateway {
-			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
+		if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+			t.Fatalf("response = %d %q, want 200 and closed body", rec.Code, rec.Body.String())
 		}
 	})
 }
@@ -692,6 +692,9 @@ if [ "$1" = "-version" ]; then
   printf '%s\n' 'ffmpeg version test'
   exit 0
 fi
+case " $* " in
+  *" -f lavfi "*) exit 1 ;;
+esac
 printf '%s\n' 'stream started'
 exec /bin/cat /dev/zero
 `

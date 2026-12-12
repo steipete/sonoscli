@@ -15,6 +15,9 @@ const (
 	DefaultIncompletePlaylistIdleTimeout = 5 * time.Minute
 	HealthPath                           = "/healthz"
 	HealthTokenQuery                     = "token"
+	HealthWaiting                        = "waiting"
+	HealthPlaying                        = "playing"
+	HealthComplete                       = "complete"
 )
 
 type ServerConfig struct {

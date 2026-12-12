@@ -44,17 +44,32 @@ func preflightFFmpeg(ctx context.Context, path string) (string, error) {
 }
 
 func (s *Server) ffmpegCommand(ctx context.Context, streamURL string, input io.Reader) *exec.Cmd {
-	args := []string{
-		"-hide_banner",
-		"-loglevel", "error",
-	}
+	var args []string
 	if input == nil {
 		args = append(args, "-re")
 	} else {
 		streamURL = "pipe:0"
 	}
+	cmd := s.ffmpeg(ctx, append(args, "-i", streamURL)...)
+	cmd.Stdin = input
+	return cmd
+}
+
+func (s *Server) renderSilence(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := s.ffmpeg(ctx, "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "1")
+	cmd.WaitDelay = 250 * time.Millisecond
+	silence, err := cmd.Output()
+	if err == nil && len(silence) == 0 {
+		err = fmt.Errorf("ffmpeg produced no silent audio")
+	}
+	return silence, err
+}
+
+func (s *Server) ffmpeg(ctx context.Context, inputArgs ...string) *exec.Cmd {
+	args := append([]string{"-hide_banner", "-loglevel", "error"}, inputArgs...)
 	args = append(args,
-		"-i", streamURL,
 		"-vn",
 		"-ac", "2",
 		"-ar", "44100",
@@ -65,7 +80,5 @@ func (s *Server) ffmpegCommand(ctx context.Context, streamURL string, input io.R
 		"-id3v2_version", "0", "-write_xing", "0",
 		"pipe:1",
 	)
-	cmd := exec.CommandContext(ctx, strings.TrimSpace(s.cfg.FFmpegPath), args...) //nolint:gosec // ffmpeg path is validated before serving.
-	cmd.Stdin = input
-	return cmd
+	return exec.CommandContext(ctx, strings.TrimSpace(s.cfg.FFmpegPath), args...) //nolint:gosec // ffmpeg path is validated before serving.
 }

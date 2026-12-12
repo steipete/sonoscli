@@ -39,7 +39,7 @@ type streamDaemonInfo struct {
 	PublicURL string
 	LogPath   string
 	stop      func()
-	finished  func(context.Context) bool
+	health    func(context.Context) string
 }
 
 var newPlayURLTarget = func(ctx context.Context, flags *rootFlags) (playURLTarget, error) {
@@ -223,31 +223,43 @@ func privateStreamPath(name string) string {
 }
 
 func waitForStreamPlayback(ctx context.Context, getTransportInfo func(context.Context) (sonos.TransportInfo, error), daemon streamDaemonInfo) (string, error) {
-	pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	pollCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 
 	var state string
 	stopped := false
-	for {
+	for pollCtx.Err() == nil {
 		select {
 		case <-pollCtx.Done():
-			return state, ctx.Err()
 		case <-ticker.C:
+		}
+		if pollCtx.Err() != nil {
+			break
 		}
 
 		info, err := getTransportInfo(pollCtx)
-		if pollCtx.Err() != nil || err != nil {
+		if pollCtx.Err() != nil {
+			break
+		}
+		if err != nil {
 			return state, ctx.Err()
 		}
 		state = info.State
+		nowStopped := state == "STOPPED" || state == "NO_MEDIA_PRESENT"
+		health := streamproxy.HealthWaiting
+		if (state == "PLAYING" || (stopped && nowStopped)) && daemon.health != nil {
+			health = daemon.health(pollCtx)
+		}
 		switch state {
 		case "PLAYING":
-			return state, nil
+			if health == streamproxy.HealthPlaying || health == streamproxy.HealthComplete {
+				return state, ctx.Err()
+			}
 		case "STOPPED", "NO_MEDIA_PRESENT":
 			if stopped {
-				if daemon.finished != nil && daemon.finished(pollCtx) {
+				if health == streamproxy.HealthComplete {
 					return state, ctx.Err()
 				}
 				if err := ctx.Err(); err != nil {
@@ -255,11 +267,13 @@ func waitForStreamPlayback(ctx context.Context, getTransportInfo func(context.Co
 				}
 				return state, fmt.Errorf("speaker stopped before audio started (daemon log: %s)", daemon.LogPath)
 			}
-			stopped = true
-		default:
-			stopped = false
 		}
+		stopped = nowStopped
 	}
+	if ctx.Err() != nil || state == "PLAYING" || state == "TRANSITIONING" {
+		return state, ctx.Err()
+	}
+	return state, fmt.Errorf("speaker did not start playback (state %q, daemon log: %s)", state, daemon.LogPath)
 }
 
 func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
@@ -338,14 +352,14 @@ func launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, 
 		return streamDaemonInfo{}, err
 	}
 
-	finished := func(ctx context.Context) bool { return streamProxyFinished(ctx, healthURL) }
-	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, stop: stop, finished: finished}, nil
+	health := func(ctx context.Context) string { return streamProxyHealth(ctx, healthURL) }
+	return streamDaemonInfo{PID: proc.Process.Pid, PublicURL: publicURL, LogPath: logPath, stop: stop, health: health}, nil
 }
 
-func streamProxyFinished(ctx context.Context, healthURL string) bool {
+func streamProxyHealth(ctx context.Context, healthURL string) string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
 	if err != nil {
-		return false
+		return streamproxy.HealthWaiting
 	}
 	client := &http.Client{
 		Timeout:       500 * time.Millisecond,
@@ -353,12 +367,19 @@ func streamProxyFinished(ctx context.Context, healthURL string) bool {
 	}
 	resp, err := client.Do(req) //nolint:gosec // URL points to the local, token-protected proxy.
 	if err != nil {
-		return false
+		return streamproxy.HealthWaiting
 	}
 	defer func() { _ = resp.Body.Close() }()
-	const complete = "complete"
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(complete)+1)))
-	return err == nil && resp.StatusCode == http.StatusOK && string(body) == complete
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(streamproxy.HealthComplete)+1)))
+	if err == nil && resp.StatusCode == http.StatusOK {
+		switch string(body) {
+		case streamproxy.HealthPlaying:
+			return streamproxy.HealthPlaying
+		case streamproxy.HealthComplete:
+			return streamproxy.HealthComplete
+		}
+	}
+	return streamproxy.HealthWaiting
 }
 
 func streamProxyDir() (string, error) {

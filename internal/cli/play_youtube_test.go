@@ -37,7 +37,10 @@ func TestPlayYouTubeUsesSingleStreamProxy(t *testing.T) {
 			launchStreamDaemon = func(_ context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
 				launches++
 				gotConfig, proxyURL = cfg, publicURL
-				return streamDaemonInfo{PID: 1234, PublicURL: publicURL, LogPath: logPath, stop: func() { stops++ }}, nil
+				return streamDaemonInfo{
+					PID: 1234, PublicURL: publicURL, LogPath: logPath, stop: func() { stops++ },
+					health: func(context.Context) string { return streamproxy.HealthPlaying },
+				}, nil
 			}
 
 			ytDLP := writeTestExecutable(t, "yt-dlp", `#!/bin/sh

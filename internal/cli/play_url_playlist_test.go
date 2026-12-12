@@ -89,7 +89,10 @@ NA	NA	Youtube	bbb	245.5	Bravo
 	}
 	launchStreamDaemon = func(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
 		gotCfg = cfg
-		return streamDaemonInfo{PID: 1234, PublicURL: publicURL, LogPath: "/tmp/streamd.log", stop: func() { stopped = true }}, nil
+		return streamDaemonInfo{
+			PID: 1234, PublicURL: publicURL, LogPath: "/tmp/streamd.log", stop: func() { stopped = true },
+			health: func(context.Context) string { return streamproxy.HealthPlaying },
+		}, nil
 	}
 
 	var output bytes.Buffer

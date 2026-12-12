@@ -59,7 +59,10 @@ func TestPlayURLCmdStartsDaemonAndPlaysProxy(t *testing.T) {
 	launchStreamDaemon = func(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
 		gotCfg = cfg
 		gotPublicURL = publicURL
-		return streamDaemonInfo{PID: 1234, PublicURL: publicURL, LogPath: "/tmp/streamd.log", stop: func() { stopped = true }}, nil
+		return streamDaemonInfo{
+			PID: 1234, PublicURL: publicURL, LogPath: "/tmp/streamd.log", stop: func() { stopped = true },
+			health: func(context.Context) string { return streamproxy.HealthPlaying },
+		}, nil
 	}
 
 	cmd.SetOut(newDiscardWriter())
@@ -121,21 +124,25 @@ func TestPlayURLConfirmsSingleStreamPlayback(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		states      []string
-		finished    bool
+		health      []string
 		pollError   bool
 		cancel      bool
 		blockPoll   bool
 		wantState   string
-		wantStopped bool
+		wantError   string
 		wantElapsed time.Duration
 	}{
 		{name: "playing", states: []string{"PLAYING"}, wantState: "PLAYING", wantElapsed: 250 * time.Millisecond},
-		{name: "stopped twice", states: []string{"STOPPED", "NO_MEDIA_PRESENT"}, wantStopped: true, wantElapsed: 500 * time.Millisecond},
+		{name: "playing through silence", states: []string{"PLAYING"}, health: []string{"waiting", "playing"}, wantState: "PLAYING", wantElapsed: 500 * time.Millisecond},
+		{name: "stopped twice", states: []string{"STOPPED", "NO_MEDIA_PRESENT"}, health: []string{"playing"}, wantError: "speaker stopped before audio started", wantElapsed: 500 * time.Millisecond},
 		{name: "transient stop", states: []string{"STOPPED", "TRANSITIONING", "NO_MEDIA_PRESENT", "PLAYING"}, wantState: "PLAYING", wantElapsed: time.Second},
-		{name: "timeout", states: []string{"TRANSITIONING"}, wantState: "TRANSITIONING", wantElapsed: 20 * time.Second},
+		{name: "transitioning at deadline", states: []string{"TRANSITIONING"}, wantState: "TRANSITIONING", wantElapsed: 30 * time.Second},
+		{name: "playing silence at deadline", states: []string{"PLAYING"}, health: []string{"waiting"}, wantState: "PLAYING", wantElapsed: 30 * time.Second},
+		{name: "paused at deadline", states: []string{"PAUSED_PLAYBACK"}, wantError: "speaker did not start playback", wantElapsed: 30 * time.Second},
 		{name: "poll error", pollError: true, wantElapsed: 250 * time.Millisecond},
-		{name: "poll blocks until timeout", blockPoll: true, wantElapsed: 20 * time.Second},
-		{name: "clip already finished", states: []string{"STOPPED"}, finished: true, wantState: "STOPPED", wantElapsed: 500 * time.Millisecond},
+		{name: "poll blocks until deadline with no state", blockPoll: true, wantError: "speaker did not start playback", wantElapsed: 30 * time.Second},
+		{name: "poll blocks after transitioning", states: []string{"TRANSITIONING"}, blockPoll: true, wantState: "TRANSITIONING", wantElapsed: 30 * time.Second},
+		{name: "clip already finished", states: []string{"STOPPED"}, health: []string{"complete"}, wantState: "STOPPED", wantElapsed: 500 * time.Millisecond},
 		{name: "cancelled", cancel: true, wantElapsed: 250 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -154,7 +161,7 @@ func TestPlayURLConfirmsSingleStreamPlayback(t *testing.T) {
 						return sonos.TransportInfo{}, ctx.Err()
 					case tc.pollError:
 						return sonos.TransportInfo{}, errors.New("transport read failed")
-					case tc.blockPoll:
+					case tc.blockPoll && (len(tc.states) == 0 || polls > 0):
 						<-ctx.Done()
 						return sonos.TransportInfo{}, ctx.Err()
 					default:
@@ -166,12 +173,19 @@ func TestPlayURLConfirmsSingleStreamPlayback(t *testing.T) {
 				newPlayURLTarget = func(context.Context, *rootFlags) (playURLTarget, error) {
 					return playURLTarget{client: fake, ip: "127.0.0.1"}, nil
 				}
-				var stops int
+				var stops, healthPolls int
 				launchStreamDaemon = func(context.Context, streamproxy.ServerConfig, string) (streamDaemonInfo, error) {
 					return streamDaemonInfo{
-						LogPath:  logPath,
-						stop:     func() { stops++ },
-						finished: func(context.Context) bool { return tc.finished },
+						LogPath: logPath,
+						stop:    func() { stops++ },
+						health: func(context.Context) string {
+							if len(tc.health) == 0 {
+								return streamproxy.HealthPlaying
+							}
+							state := tc.health[min(healthPolls, len(tc.health)-1)]
+							healthPolls++
+							return state
+						},
 					}, nil
 				}
 
@@ -190,8 +204,8 @@ func TestPlayURLConfirmsSingleStreamPlayback(t *testing.T) {
 					if !errors.Is(err, context.Canceled) || stops != 1 {
 						t.Fatalf("cancelled play-url = %v, daemon stops = %d", err, stops)
 					}
-				case tc.wantStopped:
-					if err == nil || !strings.Contains(err.Error(), "speaker stopped before audio started") ||
+				case tc.wantError != "":
+					if err == nil || !strings.Contains(err.Error(), tc.wantError) ||
 						!strings.Contains(err.Error(), logPath) || stops != 1 {
 						t.Fatalf("stopped play-url = %v, daemon stops = %d", err, stops)
 					}
@@ -317,7 +331,7 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 		if result.err != nil {
 			t.Errorf("launch daemon: %v", result.err)
 		} else {
-			if !result.daemon.finished(ctx) {
+			if result.daemon.health(ctx) != streamproxy.HealthComplete {
 				t.Error("daemon did not report completion through its token-protected health endpoint")
 			}
 			stopping := time.Now()
@@ -346,13 +360,13 @@ func TestLaunchStreamProxyDaemonIsolatesAndRemovesConfigs(t *testing.T) {
 	assertOnlyStreamDaemonLog(t, dir)
 }
 
-func TestStreamProxyFinishedRejectsIncompleteOrInvalidResponses(t *testing.T) {
+func TestStreamProxyHealth(t *testing.T) {
 	t.Parallel()
 
 	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/serving":
-			_, _ = io.WriteString(w, "serving")
+		case "/waiting", "/playing":
+			_, _ = io.WriteString(w, strings.TrimPrefix(r.URL.Path, "/"))
 		case "/redirect":
 			http.Redirect(w, r, "/complete", http.StatusTemporaryRedirect)
 		case "/bad-status":
@@ -365,10 +379,21 @@ func TestStreamProxyFinishedRejectsIncompleteOrInvalidResponses(t *testing.T) {
 		}
 	}))
 	t.Cleanup(health.Close)
-	for _, path := range []string{"/serving", "/redirect", "/bad-status", "/extra"} {
-		if streamProxyFinished(t.Context(), health.URL+path) {
-			t.Errorf("unexpected completion for %s", path)
+	for _, tc := range []struct{ path, want string }{
+		{"/waiting", "waiting"},
+		{"/playing", "playing"},
+		{"/complete", "complete"},
+		{"/redirect", "waiting"},
+		{"/bad-status", "waiting"},
+		{"/extra", "waiting"},
+	} {
+		if got := streamProxyHealth(t.Context(), health.URL+tc.path); got != tc.want {
+			t.Errorf("health for %s = %q, want %q", tc.path, got, tc.want)
 		}
+	}
+	health.Close()
+	if got := streamProxyHealth(t.Context(), health.URL); got != streamproxy.HealthWaiting {
+		t.Errorf("unreachable daemon health = %q, want waiting", got)
 	}
 }
 

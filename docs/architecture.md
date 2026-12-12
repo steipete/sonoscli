@@ -68,7 +68,7 @@ The daemon keeps Sonos on a simple MP3 stream while your machine handles the mes
 
 The proxy exits after EOF or an idle timeout. On Unix, it runs in a separate session to survive terminal closure. The foreground command stops it if setting up playback or queueing tracks fails.
 
-The foreground command polls AVTransport after starting a single item or the first playlist track for up to 20 seconds. After two consecutive stopped or no-media states, it checks the token-protected health endpoint for full stream delivery. A completed single-item proxy stays available for three idle seconds so the speaker can reconnect after a probe and the foreground can check completion.
+The proxy sends headers immediately and uses paced one-second chunks of silent MP3 if source audio takes longer than a second. Its token-protected health endpoint distinguishes waiting for real audio, sending real audio, and completed delivery. The foreground command checks both AVTransport and proxy health at startup. After 30 seconds, a playing or transitioning speaker is enough for success. A completed single-item proxy stays available for three idle seconds so the speaker can reconnect after a probe.
 
 ## Output
 

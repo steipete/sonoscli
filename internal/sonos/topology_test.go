@@ -183,6 +183,7 @@ func TestTopologyWithOwnGroups(t *testing.T) {
 				original.Groups[i].Members = slices.Clone(original.Groups[i].Members)
 			}
 			got := tt.base.WithOwnGroups(tt.views)
+			got.answered = nil
 			if reflect.DeepEqual(tt.want, tt.base) && !reflect.DeepEqual(got, tt.base) {
 				t.Fatalf("no-op changed the base: %+v", got)
 			}
@@ -192,6 +193,7 @@ func TestTopologyWithOwnGroups(t *testing.T) {
 			reversed := slices.Clone(tt.views)
 			slices.Reverse(reversed)
 			got = tt.base.WithOwnGroups(reversed)
+			got.answered = nil
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("WithOwnGroups reversed = %+v, want %+v", got, tt.want)
 			}
@@ -213,6 +215,7 @@ func TestTopologyWithOwnGroupsKeepsLinksForFollowUp(t *testing.T) {
 		t.Fatalf("first reply grouped A under %+v, want B as A says itself", group.Coordinator)
 	}
 	final := first.WithOwnGroups([]Topology{ownView(b, ownGroup("b", b, a, b))})
+	final.answered = nil
 	want := ownView(c, ownGroup("b", b, a, b), ownGroup("c", c, c))
 	if !reflect.DeepEqual(final, want) {
 		t.Fatalf("WithOwnGroups after follow-up = %+v, want %+v", final, want)
@@ -226,5 +229,18 @@ func TestResolveGroupCoordinatorLongChain(t *testing.T) {
 	}
 	if got := resolveGroupCoordinator("0", links); got != "10" {
 		t.Fatalf("resolved coordinator = %s, want 10", got)
+	}
+}
+
+func TestTopologyWithOwnGroupsRemembersWhoAnswered(t *testing.T) {
+	a := Member{IP: "192.0.2.1", Name: "A", IsVisible: true}
+	b := Member{IP: "192.0.2.2", Name: "B", IsVisible: true}
+	c := Member{IP: "192.0.2.3", Name: "C", IsVisible: true}
+	apart := ownView(c, ownGroup("a", a, a), ownGroup("b", b, b), ownGroup("c", c, c))
+	// B says it follows C. Later A, still outdated about B, says it follows B.
+	top := apart.WithOwnGroups([]Topology{ownView(b, ownGroup("c", c, b, c), ownGroup("a", a, a))})
+	top = top.WithOwnGroups([]Topology{ownView(a, ownGroup("b", b, a, b), ownGroup("c", c, c))})
+	if group, _ := top.GroupForIP(a.IP); group.Coordinator.IP != c.IP || len(group.Members) != 3 {
+		t.Fatalf("A is grouped under %+v with %d members, want all three under C", group.Coordinator, len(group.Members))
 	}
 }

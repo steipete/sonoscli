@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -28,6 +29,7 @@ type Topology struct {
 	Groups      []Group           `json:"groups"`
 	ByIP        map[string]Member `json:"-"`
 	ResponderIP string            `json:"-"`
+	answered    map[string]bool   // rooms that reported their own group
 }
 
 func (c *Client) GetTopology(ctx context.Context) (Topology, error) {
@@ -235,7 +237,10 @@ func (t Topology) WithOwnGroups(views []Topology) Topology {
 		updated = updated || coordinators[ip] != coord
 		coordinators[ip] = coord
 	}
-	answered := make(map[string]bool)
+	answered := maps.Clone(t.answered)
+	if answered == nil {
+		answered = make(map[string]bool)
+	}
 	for _, view := range views {
 		ip := view.ResponderIP
 		own, _ := view.GroupForIP(ip)
@@ -257,6 +262,7 @@ func (t Topology) WithOwnGroups(views []Topology) Topology {
 		}
 	}
 	if !updated {
+		t.answered = answered
 		return t
 	}
 
@@ -265,7 +271,7 @@ func (t Topology) WithOwnGroups(views []Topology) Topology {
 		resolved[ip] = resolveGroupCoordinator(ip, coordinators)
 	}
 
-	out := Topology{ByIP: make(map[string]Member, len(members)), ResponderIP: t.ResponderIP}
+	out := Topology{ByIP: make(map[string]Member, len(members)), ResponderIP: t.ResponderIP, answered: answered}
 	groupIndex := make(map[string]int)
 	for _, g := range t.Groups {
 		baseCoordinator := g.Coordinator.IP

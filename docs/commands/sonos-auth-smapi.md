@@ -9,7 +9,7 @@ Some music services (Spotify is the notable one) require a one-time DeviceLink/A
 
 ```
 sonos auth smapi begin    --service "<Service>"
-sonos auth smapi complete --service "<Service>" [--code <code>] [--wait <duration>]
+sonos auth smapi complete --service "<Service>" --code <code> [--wait <duration>]
 ```
 
 ## `sonos auth smapi begin`
@@ -29,13 +29,13 @@ sonos auth smapi begin --service "Spotify"
 Completes the flow and stores tokens locally. Pass `--wait` to poll the service until linking is acknowledged.
 
 ```bash
-sonos auth smapi complete --service "Spotify" --wait 2m
+sonos auth smapi complete --service "Spotify" --code "<linkCode>" --wait 2m
 ```
 
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `--service string` | `Spotify` | Service name. |
-| `--code string` | — | Link code from `begin` when the service returns a device-link flow. |
+| `--code string` | required | Link code from `begin`. |
 | `--link-device-id string` | — | Optional link device id from `begin` (rare). |
 | `--wait duration` | `0` | Wait up to this duration for linking to complete (polls). |
 
@@ -44,7 +44,7 @@ sonos auth smapi complete --service "Spotify" --wait 2m
 ```bash
 sonos auth smapi begin    --service "Spotify"
 # … browser flow …
-sonos auth smapi complete --service "Spotify" --wait 2m
+sonos auth smapi complete --service "Spotify" --code "<linkCode>" --wait 2m
 sonos smapi search        --service "Spotify" --category tracks "miles davis"
 ```
 

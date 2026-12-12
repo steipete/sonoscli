@@ -19,12 +19,12 @@ import (
 func TestSearch_Tracks_ClientCredentials(t *testing.T) {
 	t.Parallel()
 
-	var tokenCalls int32
+	var tokenCalls atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/token":
-			atomic.AddInt32(&tokenCalls, 1)
+			tokenCalls.Add(1)
 			auth := r.Header.Get("Authorization")
 			want := "Basic " + base64.StdEncoding.EncodeToString([]byte("id:secret"))
 			if auth != want {
@@ -104,7 +104,7 @@ func TestSearch_Tracks_ClientCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search returned error: %v", err)
 	}
-	if got := atomic.LoadInt32(&tokenCalls); got != 1 {
+	if got := tokenCalls.Load(); got != 1 {
 		t.Fatalf("expected 1 token call, got %d", got)
 	}
 }
@@ -168,12 +168,12 @@ func TestNewFromEnv(t *testing.T) {
 func TestSearch_ParsesAllTypes(t *testing.T) {
 	t.Parallel()
 
-	var tokenCalls int32
+	var tokenCalls atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/token":
-			atomic.AddInt32(&tokenCalls, 1)
+			tokenCalls.Add(1)
 			writeJSON(t, w, map[string]any{
 				"access_token": "tok",
 				"token_type":   "Bearer",
@@ -292,7 +292,7 @@ func TestSearch_ParsesAllTypes(t *testing.T) {
 		}
 	}
 
-	if got := atomic.LoadInt32(&tokenCalls); got != 1 {
+	if got := tokenCalls.Load(); got != 1 {
 		t.Fatalf("expected 1 token call, got %d", got)
 	}
 }

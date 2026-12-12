@@ -27,6 +27,8 @@ This is not an official Sonos project.
 - Your machine must be on the same network as your Sonos system.
 - Speakers must be reachable on TCP port `1400` (e.g. `http://<speaker-ip>:1400/`).
 
+On macOS, the first run may prompt for Local Network access or briefly fail to reach your speakers while permission is pending. Allow access under **System Settings > Privacy & Security > Local Network**.
+
 Spotify:
 - Spotify must already be linked in the Sonos app.
 - This CLI does not authenticate with Spotify; it enqueues Sonos “Spotify” URIs/metadata.
@@ -207,7 +209,7 @@ List / delete scenes:
 ./sonos scene delete "Evening"
 ```
 
-Scenes are stored in your user config dir as `sonoscli/scenes.json` (e.g. `~/.config/sonoscli/scenes.json` on macOS/Linux).
+Scenes live in `scenes.json` in your [sonoscli config directory](#config-defaults).
 If a speaker fails to report its volume or mute state, the save fails and preserves the previous scene file.
 
 ## Favorites
@@ -361,7 +363,7 @@ Search via Sonos (SMAPI; no Spotify Web API credentials):
 ./sonos smapi browse --service "Spotify" --id root
 ./sonos auth smapi begin --service "Spotify"
 # open the printed URL in a browser, link your account, then:
-./sonos auth smapi complete --service "Spotify" --code <linkCode> --wait 5m
+./sonos auth smapi complete --service "Spotify" --code "<linkCode>" --wait 5m
 
 ./sonos smapi search --service "Spotify" --category tracks "gareth emery"
 ./sonos smapi search --service "Spotify" --category tracks --open --name "Office" "gareth emery"
@@ -376,7 +378,7 @@ Play from a search query (shortcut for SMAPI search + open):
 ./sonos play spotify --name "Office" --category albums "gareth emery"
 ```
 
-SMAPI tokens are stored under your user config dir as `sonoscli/smapi_tokens.json` (e.g. `~/.config/sonoscli/smapi_tokens.json` on macOS/Linux). When a service supplies refreshed credentials, `sonoscli` saves them before retrying the request once.
+SMAPI tokens live in `smapi_tokens.json` in your [sonoscli config directory](#config-defaults). When a service supplies refreshed credentials, `sonoscli` saves them before retrying the request once.
 
 Search via Spotify Web API (prints playable URIs):
 
@@ -478,6 +480,8 @@ Supported keys:
 - `format`: default output format (`plain`, `json`, or `tsv`).
 
 Snake-case aliases (`default_room`, `default_timeout`) are accepted too.
+
+`sonos config path` prints the path to `config.json`. The directory defaults to `~/Library/Application Support/sonoscli` on macOS, `~/.config/sonoscli` on Linux, and `%AppData%\sonoscli` on Windows. Linux honors `XDG_CONFIG_HOME`.
 
 ## Troubleshooting
 

@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -59,10 +61,13 @@ func newGroupStatusCmd(flags *rootFlags) *cobra.Command {
 					}
 				}
 				if all || len(members) > 0 {
+					slices.SortFunc(members, compareRooms)
 					g.Members = members
 					groups = append(groups, g)
 				}
 			}
+			// Every speaker lists groups and members in its own order.
+			slices.SortFunc(groups, func(a, b sonos.Group) int { return compareRooms(a.Coordinator, b.Coordinator) })
 			top.Groups = groups
 
 			if isJSON(flags) {
@@ -100,6 +105,10 @@ func newGroupStatusCmd(flags *rootFlags) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "Include invisible/bonded devices (advanced)")
 	return cmd
+}
+
+func compareRooms(a, b sonos.Member) int {
+	return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.IP, b.IP))
 }
 
 func newGroupJoinCmd(flags *rootFlags) *cobra.Command {

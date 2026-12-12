@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/sonos"
@@ -131,19 +131,11 @@ func newSearchSpotifyCmd(flags *rootFlags) *cobra.Command {
 				return writeJSON(cmd, results)
 			}
 
-			if isTSV(flags) {
-				for i, r := range results {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d\t%s\t%s\t%s\t%s\n", i+1, r.Type, r.Title, r.Subtitle, r.URI)
-				}
-				return nil
-			}
-
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-			_, _ = fmt.Fprintln(w, "INDEX\tTYPE\tTITLE\tDETAILS\tURI")
+			rows := make([][]string, 0, len(results))
 			for i, r := range results {
-				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", i+1, r.Type, r.Title, r.Subtitle, r.URI)
+				rows = append(rows, []string{strconv.Itoa(i + 1), string(r.Type), r.Title, r.Subtitle, r.URI})
 			}
-			return w.Flush()
+			return writeTable(cmd, flags, []string{"INDEX", "TYPE", "TITLE", "DETAILS", "URI"}, rows)
 		},
 	}
 

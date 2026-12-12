@@ -74,8 +74,8 @@ func doRequest(ctx context.Context, httpClient *http.Client, req *http.Request) 
 	if curlErr != nil {
 		err = fmt.Errorf("%w (curl fallback failed: %w)", err, curlErr)
 		const curlTimeoutExitCode = 28
-		var exitErr *exec.ExitError
-		curlTimedOut := errors.As(curlErr, &exitErr) && exitErr.ExitCode() == curlTimeoutExitCode
+		exitErr, ok := errors.AsType[*exec.ExitError](curlErr)
+		curlTimedOut := ok && exitErr.ExitCode() == curlTimeoutExitCode
 		if !readOnly && (curlTimedOut || isTimeoutLike(curlErr) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
 			return nil, actionMayHaveBeenApplied(err)
 		}
@@ -127,8 +127,7 @@ func isTimeoutLike(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 		return true
 	}
 	// Go's http client often wraps timeouts as a string like:
@@ -255,27 +254,24 @@ func parseCurlResponse(out []byte, req *http.Request) (*http.Response, error) {
 }
 
 func splitHeaderBody(out []byte) (headerText string, body []byte, err error) {
-	if i := bytes.Index(out, []byte("\r\n\r\n")); i >= 0 {
-		return string(out[:i]), out[i+4:], nil
+	if before, after, ok := bytes.Cut(out, []byte("\r\n\r\n")); ok {
+		return string(before), after, nil
 	}
-	if i := bytes.Index(out, []byte("\n\n")); i >= 0 {
-		return string(out[:i]), out[i+2:], nil
+	if before, after, ok := bytes.Cut(out, []byte("\n\n")); ok {
+		return string(before), after, nil
 	}
 	return "", nil, errors.New("curl response missing header separator")
 }
 
 func parseHeaderBlock(headerText string) (statusLine string, headers http.Header, err error) {
-	lines := strings.Split(headerText, "\n")
-	if len(lines) == 0 {
-		return "", nil, errors.New("empty curl header block")
-	}
-	statusLine = strings.TrimRight(lines[0], "\r")
+	first, rest, _ := strings.Cut(headerText, "\n")
+	statusLine = strings.TrimRight(first, "\r")
 	if !strings.HasPrefix(statusLine, "HTTP/") {
 		return "", nil, fmt.Errorf("unexpected curl status line: %q", statusLine)
 	}
 
 	headers = make(http.Header)
-	for _, raw := range lines[1:] {
+	for raw := range strings.SplitSeq(rest, "\n") {
 		line := strings.TrimRight(raw, "\r")
 		if line == "" {
 			continue
@@ -311,8 +307,7 @@ func parseStatusLine(statusLine string) (code int, status string, proto string, 
 	}
 
 	// Parse "HTTP/1.1" -> (1, 1)
-	if strings.HasPrefix(proto, "HTTP/") {
-		v := strings.TrimPrefix(proto, "HTTP/")
+	if v, ok := strings.CutPrefix(proto, "HTTP/"); ok {
 		if nums := strings.SplitN(v, ".", 2); len(nums) == 2 {
 			major, _ = strconv.Atoi(nums[0])
 			minor, _ = strconv.Atoi(nums[1])

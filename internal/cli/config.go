@@ -17,7 +17,7 @@ func newConfigCmd(flags *rootFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Manage local CLI defaults",
-		Long:  "Stores small, local defaults under your user config directory (e.g. ~/.config/sonoscli/config.json).",
+		Long:  "Stores small, local defaults in sonoscli/config.json under your user config directory. Use sonos config path to see the full path.",
 	}
 	cmd.AddCommand(newConfigGetCmd(flags))
 	cmd.AddCommand(newConfigSetCmd(flags))

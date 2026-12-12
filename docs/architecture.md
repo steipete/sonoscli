@@ -18,7 +18,7 @@ internal/streamproxy/      # Short-lived local MP3 proxy for play-url
 internal/ytdlp/            # Shared yt-dlp resolution, playlist enumeration, and download commands
 internal/jsonfile/         # Shared JSON reads and atomic file replacement
 internal/scenes/           # Scene snapshots and storage
-internal/appconfig/        # Local config file (~/.config/sonoscli/config.json)
+internal/appconfig/        # Local defaults and config.json storage
 ```
 
 ## Command flow
@@ -35,7 +35,7 @@ Commands that need a speaker follow the same targeting path:
 
 `ZoneGroupTopology.GetZoneGroupState` returns groups, coordinators, rooms, and bonded satellites. Discovery queries SSDP responders concurrently and prefers the member set agreed on by multiple speakers. A named command can use an exact or case-insensitive match from a visible responder as soon as it arrives.
 
-Commands obtain a fresh topology each time they run. Only room names for shell completion are cached. Invisible and bonded devices are omitted from discovery and group status by default. Use `--all` to include them.
+Commands that need topology fetch it for each invocation. Shell completion separately caches room names for 30 seconds and can use stale names if its discovery request fails. Invisible and bonded devices are omitted from discovery and group status by default. Use `--all` to include them.
 
 See [Discovery](discovery.md) for the SSDP details.
 
@@ -70,17 +70,17 @@ The proxy exits after EOF or an idle timeout. On Unix, it runs in a separate ses
 
 ## Output
 
-Three machine modes plus a human mode:
+The CLI supports three output formats.
 
 - `plain` — the default; tuned for terminals.
 - `json` — stable shape; suitable for `jq` and dashboards.
 - `tsv` — easy `cut`/`awk`-able row format.
 
-Errors always go to stderr with a non-zero exit code. `--debug` adds a structured trace including SOAP requests and responses, redacted where appropriate.
+Errors go to stderr with a non-zero exit code. `--debug` adds a structured trace to stderr. SOAP entries record the action, endpoint, response status, byte count, elapsed time, and request errors. Spotify and SMAPI enqueue diagnostics can also include item URIs and DIDL metadata.
 
 ## Configuration
 
-Local defaults live at `~/.config/sonoscli/config.json` (or the platform equivalent). The file is small on purpose — `sonos config get|set|unset|path` is the only supported way to write it.
+Local defaults live in `sonoscli/config.json` under the platform's user config directory. Use `sonos config path` to see the full path and `sonos config set` or `sonos config unset` to change values. See [Config file locations](commands/sonos-config.md#where-it-lives).
 
 ## Scenes
 

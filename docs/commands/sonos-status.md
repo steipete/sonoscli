@@ -19,7 +19,7 @@ sonos now    --name "<Room>"
 ```bash
 sonos status --name "Kitchen"
 sonos now    --name "Kitchen"
-sonos status --name "Kitchen" --format json | jq -r .track.title
+sonos status --name "Kitchen" --format json | jq -r '.nowPlaying.title'
 sonos status --ip 10.0.0.42
 ```
 

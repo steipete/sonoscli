@@ -28,7 +28,7 @@ go install github.com/steipete/sonoscli/cmd/sonos@latest
 sonos --version
 ```
 
-Source builds retain Go 1.26 as the minimum and prefer Go 1.27.4 via `go.mod`. CI and Docker builds use the same preferred patch version.
+Source builds retain Go 1.26 as the minimum and prefer Go 1.27.5 via `go.mod`. CI and Docker builds use the same preferred patch version.
 
 The binary lands in `$(go env GOBIN)` (defaults to `$HOME/go/bin`) — make sure that's on your `PATH`.
 
@@ -55,6 +55,8 @@ brew install ffmpeg yt-dlp
 
 ## Network requirements
 
+On macOS, the first run may prompt for Local Network access or briefly fail to reach your speakers while permission is pending. Allow access under **System Settings > Privacy & Security > Local Network**.
+
 - Your machine must be on the same network as your Sonos system.
 - Speakers must be reachable on TCP port `1400` (e.g. `http://<speaker-ip>:1400/`). Test with `curl -s http://<speaker-ip>:1400/xml/device_description.xml | head`.
 - Multicast / SSDP (`239.255.255.250:1900`) helps discovery but is not required — `sonoscli` falls back to a subnet scan.
@@ -67,7 +69,13 @@ Cobra-generated completion is available for bash, zsh, fish, and PowerShell:
 ```bash
 sonos completion zsh > "${fpath[1]}/_sonos"        # zsh
 sonos completion bash > /usr/local/etc/bash_completion.d/sonos
-sonos completion fish > ~/.config/fish/completions/sonos.fish
+```
+
+In fish, save the script under its config directory.
+
+```fish
+mkdir -p "$__fish_config_dir/completions"
+sonos completion fish > "$__fish_config_dir/completions/sonos.fish"
 ```
 
 The CLI also caches discovered speaker names so `--name <Tab>` completes against your real rooms.

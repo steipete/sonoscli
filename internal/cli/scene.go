@@ -1,12 +1,12 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -61,26 +61,15 @@ func newSceneListCmd(flags *rootFlags) *cobra.Command {
 			if isJSON(flags) {
 				return writeJSON(cmd, metas)
 			}
-			if isTSV(flags) {
-				for _, m := range metas {
-					created := ""
-					if !m.CreatedAt.IsZero() {
-						created = m.CreatedAt.Format(time.RFC3339)
-					}
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", m.Name, created)
-				}
-				return nil
-			}
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-			_, _ = fmt.Fprintf(w, "NAME\tCREATED\n")
+			rows := make([][]string, 0, len(metas))
 			for _, m := range metas {
 				created := ""
 				if !m.CreatedAt.IsZero() {
 					created = m.CreatedAt.Format(time.RFC3339)
 				}
-				_, _ = fmt.Fprintf(w, "%s\t%s\n", m.Name, created)
+				rows = append(rows, []string{m.Name, created})
 			}
-			return w.Flush()
+			return writeTable(cmd, flags, []string{"NAME", "CREATED"}, rows)
 		},
 	}
 }
@@ -128,7 +117,7 @@ func newSceneSaveCmd(flags *rootFlags) *cobra.Command {
 				if len(memberUUIDs) == 0 {
 					continue // an unbonded sub or satellite is not a room
 				}
-				sort.Strings(memberUUIDs)
+				slices.Sort(memberUUIDs)
 				scene.Groups = append(scene.Groups, scenes.SceneGroup{
 					ID:              g.ID,
 					CoordinatorUUID: coord.UUID,
@@ -166,7 +155,7 @@ func newSceneSaveCmd(flags *rootFlags) *cobra.Command {
 					})
 				}
 			}
-			sort.Slice(scene.Devices, func(i, j int) bool { return scene.Devices[i].UUID < scene.Devices[j].UUID })
+			slices.SortFunc(scene.Devices, func(a, b scenes.SceneDevice) int { return cmp.Compare(a.UUID, b.UUID) })
 
 			if err := store.Put(scene); err != nil {
 				return err

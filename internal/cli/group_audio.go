@@ -108,43 +108,10 @@ func newGroupMuteCmd(flags *rootFlags) *cobra.Command {
 		},
 	})
 
-	cmd.AddCommand(&cobra.Command{
-		Use:          "on",
-		Short:        "Mute the whole group",
-		SilenceUsage: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
-				return err
-			}
-			c, err := newGroupAudioClient(cmd.Context(), flags)
-			if err != nil {
-				return err
-			}
-			if err := c.SetGroupMute(cmd.Context(), true); err != nil {
-				return err
-			}
-			return writeOK(cmd, flags, "group.mute.on", map[string]any{"mute": true})
-		},
-	})
-
-	cmd.AddCommand(&cobra.Command{
-		Use:          "off",
-		Short:        "Unmute the whole group",
-		SilenceUsage: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
-				return err
-			}
-			c, err := newGroupAudioClient(cmd.Context(), flags)
-			if err != nil {
-				return err
-			}
-			if err := c.SetGroupMute(cmd.Context(), false); err != nil {
-				return err
-			}
-			return writeOK(cmd, flags, "group.mute.off", map[string]any{"mute": false})
-		},
-	})
+	cmd.AddCommand(
+		newGroupMuteActionCmd(flags, "on", "Mute the whole group", true),
+		newGroupMuteActionCmd(flags, "off", "Unmute the whole group", false),
+	)
 
 	cmd.AddCommand(&cobra.Command{
 		Use:          "toggle",
@@ -201,4 +168,25 @@ func newGroupMuteCmd(flags *rootFlags) *cobra.Command {
 	})
 
 	return cmd
+}
+
+func newGroupMuteActionCmd(flags *rootFlags, use, short string, mute bool) *cobra.Command {
+	return &cobra.Command{
+		Use:          use,
+		Short:        short,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateTarget(flags); err != nil {
+				return err
+			}
+			c, err := newGroupAudioClient(cmd.Context(), flags)
+			if err != nil {
+				return err
+			}
+			if err := c.SetGroupMute(cmd.Context(), mute); err != nil {
+				return err
+			}
+			return writeOK(cmd, flags, "group.mute."+use, map[string]any{"mute": mute})
+		},
+	}
 }

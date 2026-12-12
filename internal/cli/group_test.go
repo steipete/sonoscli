@@ -502,3 +502,28 @@ func TestGroupBreakupWaitsForTheMajorityView(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupStatusOrderDoesNotDependOnTheSpeaker(t *testing.T) {
+	room := func(name, ip string) sonos.Member {
+		return sonos.Member{Name: name, IP: ip, UUID: "RINCON_" + ip, IsVisible: true}
+	}
+	attic, den, kitchen := room("Attic", "192.0.2.9"), room("Den", "192.0.2.8"), room("Kitchen", "192.0.2.7")
+	var outputs []string
+	for _, groups := range [][]sonos.Group{
+		{{Coordinator: kitchen, Members: []sonos.Member{kitchen, den}}, {Coordinator: attic, Members: []sonos.Member{attic}}},
+		{{Coordinator: attic, Members: []sonos.Member{attic}}, {Coordinator: kitchen, Members: []sonos.Member{den, kitchen}}},
+	} {
+		stubCLITopology(t, sonos.Topology{Groups: groups})
+		var out strings.Builder
+		cmd := newGroupCmd(&rootFlags{Format: formatTSV, Timeout: time.Second})
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"status"})
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		outputs = append(outputs, out.String())
+	}
+	if outputs[0] != outputs[1] || !strings.HasPrefix(outputs[0], "\tAttic\t") {
+		t.Fatalf("order depends on the answering speaker:\n%s\n%s", outputs[0], outputs[1])
+	}
+}

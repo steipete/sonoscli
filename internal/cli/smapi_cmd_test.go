@@ -179,6 +179,7 @@ func newFakeSonosSMAPIServer(t *testing.T) *fakeSonosSMAPIServer {
     <SearchCategories>
       <Category id="tracks" mappedId="search:track"/>
       <Category id="albums" mappedId="search:album"/>
+      <Category id="radio&#x9;shows" mappedId="search:radio"/>
     </SearchCategories>
   </Nested>
 </PresentationMap>`))

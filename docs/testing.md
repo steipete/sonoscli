@@ -28,7 +28,7 @@ Expected:
 - All commands exit `0`
 - CI should match `.github/workflows/ci.yml` (`gofmt`, coverage, `golangci-lint`, race tests, `go vet`)
 - CI enforces a minimum total coverage of `75%` (statement coverage across `./...`) and a focused `85%` floor for the stream proxy package.
-- The main CI job uses the preferred Go 1.27.4 toolchain from `go.mod`; a separate job tests the Go 1.26.0 source minimum with automatic toolchain switching disabled. Docker and release builds use the same patched toolchain.
+- The main CI job uses the preferred Go 1.27.5 toolchain from `go.mod`. A separate job tests the Go 1.26.0 source minimum with automatic toolchain switching disabled. Docker and release builds use the same patched toolchain.
 - To verify release builds without publishing or creating tags, dispatch `release-unified.yml` on `main` with the current version and `dry_run: true`.
 
 ## Live network test plan (manual)
@@ -45,13 +45,6 @@ Notes:
 
 ### 2) Discovery + topology
 
-### 2.5) Discovery (advanced)
-
-- `sonos discover --all` includes invisible/bonded devices (useful for debugging)
-- `sonos discover --format json` prints structured results
-- `sonos discover --format tsv` prints tab-separated output
-
-
 - `sonos discover --timeout 6s`
   - Expected: prints all visible rooms (name, IP, UUID)
 - `sonos group status`
@@ -61,6 +54,12 @@ Notes:
 
 Regression checks:
 - If SSDP multicast fails, discovery should fall back to subnet scan + topology and still find rooms.
+
+#### 2.5) Discovery (advanced)
+
+- `sonos discover --all` includes invisible/bonded devices (useful for debugging)
+- `sonos discover --format json` prints structured results
+- `sonos discover --format tsv` prints tab-separated output
 
 ### 3) Volume + mute
 
@@ -87,7 +86,7 @@ Expected:
 
 ### 4) Grouping controls
 
-### 4.5) Group volume/mute
+### Group volume/mute
 
 Create a small temporary group (recommended: join `Pantry` to `Office`) and validate group-wide controls:
 

@@ -28,7 +28,7 @@ const sections = [
   ["Reference", ["spec.md"]],
 ];
 
-const buildExcludes = [/^improvements\.md$/, /^testing\.md$/];
+const buildExcludes = [/^testing\.md$/];
 const proseSections = new Set(["Start", "Concepts", "Reference"]);
 
 fs.rmSync(outDir, { recursive: true, force: true });

@@ -47,10 +47,10 @@ A few services (Spotify is a notable one) require a DeviceLink/AppLink handshake
 ```bash
 sonos auth smapi begin    --service "Spotify"
 # print/open the link URL, log in, then:
-sonos auth smapi complete --service "Spotify" --wait 2m
+sonos auth smapi complete --service "Spotify" --code "<linkCode>" --wait 2m
 ```
 
-Tokens are stored locally so you only do this once per machine. When a service returns a refreshed token, sonoscli saves it before retrying the request once.
+Tokens live in `smapi_tokens.json` in the [sonoscli config directory](commands/sonos-config.md#where-it-lives). When a service returns a refreshed token, sonoscli saves it before retrying the request once.
 
 ## Path 3 — Spotify Web API (optional)
 

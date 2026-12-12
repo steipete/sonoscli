@@ -72,7 +72,7 @@ Full apply gives a room its own group when its saved coordinator is absent or in
 
 ## File layout
 
-Scenes live alongside your config:
+Scenes live alongside `config.json` in the [sonoscli config directory](commands/sonos-config.md#where-it-lives).
 
 ```
 <user-config-dir>/sonoscli/scenes.json

@@ -44,7 +44,7 @@ func execute(t *testing.T, cmd *cobra.Command, args ...string) (string, error) {
 	cmd.SetErr(&out)
 	cmd.SilenceErrors = true
 	cmd.SetArgs(args)
-	err := cmd.ExecuteContext(context.Background())
+	err := cmd.ExecuteContext(t.Context())
 	return out.String(), err
 }
 

@@ -17,7 +17,7 @@ sonos favorites open --name "<Room>" [<title>] [--index <n>]
 ```bash
 sonos favorites list
 sonos favorites list --limit 10
-sonos favorites list --format json | jq -r '.[].title'
+sonos favorites list --name "Kitchen" --format json | jq -r '.items[].item.title'
 ```
 
 | Flag | Default | What it does |

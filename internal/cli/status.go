@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
 
 	"github.com/spf13/cobra"
@@ -48,28 +49,24 @@ func newStatusCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			var dev sonos.Device
-			var transport sonos.TransportInfo
-			var position sonos.PositionInfo
-			var vol int
-			var mute bool
+			var out statusOutput
 			var readErrors [5]error
 
 			var wg sync.WaitGroup
 			wg.Go(func() {
-				readErrors[0] = readStatusField(ctx, "device description", c.GetDeviceDescription, &dev)
+				readErrors[0] = readStatusField(ctx, "device description", c.GetDeviceDescription, &out.Device)
 			})
 			wg.Go(func() {
-				readErrors[1] = readStatusField(ctx, "transport info", c.GetTransportInfo, &transport)
+				readErrors[1] = readStatusField(ctx, "transport info", c.GetTransportInfo, &out.Transport)
 			})
 			wg.Go(func() {
-				readErrors[2] = readStatusField(ctx, "position info", c.GetPositionInfo, &position)
+				readErrors[2] = readStatusField(ctx, "position info", c.GetPositionInfo, &out.Position)
 			})
 			wg.Go(func() {
-				readErrors[3] = readStatusField(ctx, "volume", c.GetVolume, &vol)
+				readErrors[3] = readStatusField(ctx, "volume", c.GetVolume, &out.Volume)
 			})
 			wg.Go(func() {
-				readErrors[4] = readStatusField(ctx, "mute", c.GetMute, &mute)
+				readErrors[4] = readStatusField(ctx, "mute", c.GetMute, &out.Mute)
 			})
 			wg.Wait()
 			for _, err := range readErrors {
@@ -78,84 +75,65 @@ func newStatusCmd(flags *rootFlags) *cobra.Command {
 				}
 			}
 
-			var nowPlaying *sonos.DIDLItem
-			var albumArtURL string
-			if np, ok := sonos.ParseNowPlaying(position.TrackMeta); ok {
-				nowPlaying = &np
-				albumArtURL = sonos.AlbumArtURL(dev.IP, np.AlbumArtURI)
+			if np, ok := sonos.ParseNowPlaying(out.Position.TrackMeta); ok {
+				out.NowPlaying = &np
+				out.AlbumArtURL = sonos.AlbumArtURL(out.Device.IP, np.AlbumArtURI)
 			}
-
-			out := statusOutput{
-				Device:      dev,
-				Transport:   transport,
-				Position:    position,
-				NowPlaying:  nowPlaying,
-				AlbumArtURL: albumArtURL,
-				Volume:      vol,
-				Mute:        mute,
-			}
-
 			if isJSON(flags) {
 				return writeJSON(cmd, out)
 			}
-
-			if isTSV(flags) {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "speaker\t%s\n", dev.Name)
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ip\t%s\n", dev.IP)
-				if dev.UDN != "" {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "udn\t%s\n", dev.UDN)
-				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "state\t%s\n", transport.State)
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "track\t%s\n", position.Track)
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "uri\t%s\n", position.TrackURI)
-				if nowPlaying != nil {
-					if nowPlaying.Title != "" {
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "title\t%s\n", nowPlaying.Title)
-					}
-					if nowPlaying.Artist != "" {
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "artist\t%s\n", nowPlaying.Artist)
-					}
-					if nowPlaying.Album != "" {
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "album\t%s\n", nowPlaying.Album)
-					}
-					if nowPlaying.AlbumArtURI != "" {
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "album_art\t%s\n", albumArtURL)
-					}
-				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "time\t%s\n", position.RelTime)
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "duration\t%s\n", position.TrackDuration)
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "volume\t%d\n", vol)
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "mute\t%v\n", mute)
-				return nil
-			}
-
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Speaker:\t%s (%s)\n", dev.Name, dev.IP)
-			if dev.UDN != "" {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "UDN:\t\t%s\n", dev.UDN)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "State:\t\t%s\n", transport.State)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Track:\t\t%s\n", position.Track)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "URI:\t\t%s\n", position.TrackURI)
-			if nowPlaying != nil {
-				if nowPlaying.Title != "" {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Title:\t\t%s\n", nowPlaying.Title)
-				}
-				if nowPlaying.Artist != "" {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Artist:\t\t%s\n", nowPlaying.Artist)
-				}
-				if nowPlaying.Album != "" {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Album:\t\t%s\n", nowPlaying.Album)
-				}
-				if nowPlaying.AlbumArtURI != "" {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "AlbumArt:\t%s\n", albumArtURL)
-				}
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Time:\t\t%s / %s\n", position.RelTime, position.TrackDuration)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Volume:\t\t%d\n", vol)
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Mute:\t\t%v\n", mute)
-			return nil
+			return writeStatus(cmd, flags, out)
 		},
 	}
+}
+
+func writeStatus(cmd *cobra.Command, flags *rootFlags, out statusOutput) error {
+	speaker := out.Device.Name
+	elapsed := out.Position.RelTime
+	if !isTSV(flags) {
+		speaker += " (" + out.Device.IP + ")"
+		elapsed += " / " + out.Position.TrackDuration
+	}
+
+	var track sonos.DIDLItem
+	if out.NowPlaying != nil {
+		track = *out.NowPlaying
+	}
+	fields := []struct {
+		key, label, value string
+		omitEmpty         bool
+	}{
+		{"speaker", "Speaker:\t", speaker, false},
+		{"ip", "", out.Device.IP, false},
+		{"udn", "UDN:\t\t", out.Device.UDN, true},
+		{"state", "State:\t\t", out.Transport.State, false},
+		{"track", "Track:\t\t", out.Position.Track, false},
+		{"uri", "URI:\t\t", out.Position.TrackURI, false},
+		{"title", "Title:\t\t", track.Title, true},
+		{"artist", "Artist:\t\t", track.Artist, true},
+		{"album", "Album:\t\t", track.Album, true},
+		{"album_art", "AlbumArt:\t", out.AlbumArtURL, true},
+		{"time", "Time:\t\t", elapsed, false},
+		{"duration", "", out.Position.TrackDuration, false},
+		{"volume", "Volume:\t\t", strconv.Itoa(out.Volume), false},
+		{"mute", "Mute:\t\t", strconv.FormatBool(out.Mute), false},
+	}
+	w := cmd.OutOrStdout()
+	for _, field := range fields {
+		if field.omitEmpty && field.value == "" {
+			continue
+		}
+		if isTSV(flags) {
+			if _, err := fmt.Fprintf(w, "%s\t%s\n", field.key, tsvCell.Replace(field.value)); err != nil {
+				return err
+			}
+		} else if field.label != "" {
+			if _, err := fmt.Fprintln(w, field.label+field.value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func readStatusField[T any](ctx context.Context, field string, read func(context.Context) (T, error), value *T) error {

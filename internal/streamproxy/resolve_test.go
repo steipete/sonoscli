@@ -39,17 +39,14 @@ func TestResolveAutoPageURLPropagatesYTDLPFailure(t *testing.T) {
 func TestResolverPolicy(t *testing.T) {
 	t.Parallel()
 
-	if !resolverRequired("https://www.youtube.com/watch?v=abc") {
-		t.Fatalf("expected YouTube to require resolver")
+	missingYTDLP := filepath.Join(t.TempDir(), "missing-yt-dlp")
+	resolver := Resolver{YTDLPPath: missingYTDLP}
+	src, err := resolver.Resolve(t.Context(), "https://example.com/episode.mp3", "auto")
+	if err != nil || src.InputURL != "https://example.com/episode.mp3" || src.UseYTDLP {
+		t.Fatalf("auto direct source = %+v, %v", src, err)
 	}
-	if resolverRequired("https://example.com/episode.mp3") {
-		t.Fatalf("expected direct media not to require resolver")
-	}
-	if resolverUseful("https://example.com/episode.mp3") {
-		t.Fatalf("expected direct media not to try resolver")
-	}
-	if !resolverUseful("https://example.com/watch/episode") {
-		t.Fatalf("expected unknown page URL to try resolver")
+	if _, err := resolver.Resolve(t.Context(), "https://www.youtube.com/episode.mp3", "auto"); err == nil {
+		t.Fatal("expected YouTube to require yt-dlp even with a media extension")
 	}
 }
 
@@ -88,38 +85,8 @@ func TestResolveYTDLPSuccess(t *testing.T) {
 	if src.InputURL != "https://cdn.example/audio.m4a" {
 		t.Fatalf("unexpected input URL: %q", src.InputURL)
 	}
-	if src.Provider != "SoundCloud" || src.FormatID != "140" || src.ACodec != "mp4a.40.2" {
+	if src.Provider != "SoundCloud" {
 		t.Fatalf("unexpected source: %+v", src)
-	}
-}
-
-func TestResolveStreamURL(t *testing.T) {
-	t.Parallel()
-
-	resolver := Resolver{YTDLPPath: fakeYTDLP(t)}
-
-	got, err := resolver.ResolveStreamURL(context.Background(), Source{InputURL: " https://cdn.example/direct.mp3 "})
-	if err != nil {
-		t.Fatalf("unexpected direct input error: %v", err)
-	}
-	if got != "https://cdn.example/direct.mp3" {
-		t.Fatalf("direct input = %q", got)
-	}
-
-	got, err = resolver.ResolveStreamURL(context.Background(), Source{URL: "https://example.com/page", UseYTDLP: true})
-	if err != nil {
-		t.Fatalf("unexpected yt-dlp stream error: %v", err)
-	}
-	if got != "https://cdn.example/from-g.m4a" {
-		t.Fatalf("yt-dlp stream = %q", got)
-	}
-
-	got, err = resolver.ResolveStreamURL(context.Background(), Source{URL: " https://example.com/file.mp3 "})
-	if err != nil {
-		t.Fatalf("unexpected direct source error: %v", err)
-	}
-	if got != "https://example.com/file.mp3" {
-		t.Fatalf("direct source = %q", got)
 	}
 }
 
@@ -141,9 +108,6 @@ func fakeYTDLP(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "yt-dlp")
 	script := `#!/bin/sh
 case " $* " in
-  *" -g "*)
-    printf '%s\n' 'https://cdn.example/from-g.m4a'
-    ;;
   *" --warmup "*)
     exit 0
     ;;

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -28,6 +29,13 @@ func TestStoreNameCompletions_WritesPrivateFile(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		if info.Mode().Perm()&0o077 != 0 {
 			t.Fatalf("cache file perms = %v, want no group/other bits", info.Mode().Perm())
+		}
+		dir, err := os.Stat(filepath.Dir(path))
+		if err != nil {
+			t.Fatalf("stat cache directory: %v", err)
+		}
+		if dir.Mode().Perm() != 0o700 {
+			t.Fatalf("cache directory perms = %o, want 700", dir.Mode().Perm())
 		}
 	}
 }

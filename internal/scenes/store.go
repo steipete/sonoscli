@@ -1,14 +1,14 @@
 package scenes
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/steipete/sonoscli/internal/jsonfile"
 )
 
 type Store interface {
@@ -94,16 +94,12 @@ type fileFormat struct {
 }
 
 func (s *FileStore) readAll() (map[string]Scene, error) {
-	b, err := os.ReadFile(s.path)
-	if err != nil {
-		if os.IsNotExist(err) {
+	var ff fileFormat
+	if err := jsonfile.Read(s.path, &ff); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return map[string]Scene{}, nil
 		}
 		return nil, err
-	}
-	var ff fileFormat
-	if err := json.Unmarshal(b, &ff); err != nil {
-		return nil, fmt.Errorf("parse scenes store: %w", err)
 	}
 	if ff.Scenes == nil {
 		ff.Scenes = map[string]Scene{}
@@ -112,18 +108,5 @@ func (s *FileStore) readAll() (map[string]Scene, error) {
 }
 
 func (s *FileStore) writeAll(data map[string]Scene) error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	ff := fileFormat{Scenes: data}
-	b, err := json.MarshalIndent(ff, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return jsonfile.Write(s.path, fileFormat{Scenes: data})
 }

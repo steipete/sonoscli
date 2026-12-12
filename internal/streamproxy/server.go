@@ -12,13 +12,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/steipete/sonoscli/internal/ytdlp"
 )
 
 type Server struct {
 	cfg        ServerConfig
 	mu         sync.Mutex
 	active     int
-	served     bool
+	streams    sync.WaitGroup
 	lastActive time.Time
 	completed  map[string]bool
 	done       chan struct{}
@@ -53,6 +55,13 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.Preflight(ctx); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		s.mu.Lock()
+		cancel()
+		s.mu.Unlock()
+		s.streams.Wait()
+	}()
 
 	mux := http.NewServeMux()
 	for i, track := range s.cfg.Tracks {
@@ -70,6 +79,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		Addr:              s.cfg.Addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
 	ln, err := net.Listen("tcp", s.cfg.Addr)
@@ -155,10 +165,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
-	s.handleTrackStream(w, r, Track{Path: s.cfg.Path, Source: s.cfg.Source})
-}
-
 func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track Track) {
 	wantICY := requestWantsICY(r)
 	streamICY := wantICY && !track.Source.IsFiniteTrack()
@@ -172,8 +178,13 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 	}
 
 	s.mu.Lock()
+	// Stop registering streams before Serve waits for their subprocesses.
+	if r.Context().Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.streams.Add(1)
 	s.active++
-	s.served = true
 	s.lastActive = time.Now()
 	s.mu.Unlock()
 	defer func() {
@@ -181,13 +192,14 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 		s.active--
 		s.lastActive = time.Now()
 		s.mu.Unlock()
+		s.streams.Done()
 	}()
 
 	var ytCmd *exec.Cmd
 	var cmd *exec.Cmd
 	if track.Source.UseYTDLP {
 		log.Printf("client %q requested %s; piping yt-dlp source=%q", r.RemoteAddr, track.Path, track.Source.URL) //nolint:gosec // diagnostic log only; values are quoted.
-		ytCmd = s.ytDLPDownloadCommand(r.Context(), track.Source.URL)
+		ytCmd = (ytdlp.Runner{Path: s.cfg.YTDLPPath, Format: s.cfg.Format}).Download(r.Context(), track.Source.URL)
 		ytStdout, err := ytCmd.StdoutPipe()
 		if err != nil {
 			log.Printf("yt-dlp stdout pipe failed: %v", err)
@@ -239,6 +251,7 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 			_ = ytCmd.Wait()
 		}
 	}()
+	defer context.AfterFunc(r.Context(), func() { _ = stdout.Close() })()
 
 	writer := io.Writer(w)
 	if hj, ok := w.(http.Hijacker); ok {
@@ -249,6 +262,7 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		defer context.AfterFunc(r.Context(), func() { _ = conn.Close() })()
 		s.writeRawHeaders(rw, track.Source, streamICY)
 		writer = conn
 	} else {

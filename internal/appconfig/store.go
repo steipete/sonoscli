@@ -1,13 +1,13 @@
 package appconfig
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/steipete/sonoscli/internal/jsonfile"
 )
 
 type Config struct {
@@ -85,36 +85,16 @@ type fileFormat struct {
 }
 
 func (s *FileStore) Load() (Config, error) {
-	raw, err := os.ReadFile(s.path)
-	if err != nil {
-		if os.IsNotExist(err) {
+	var ff fileFormat
+	if err := jsonfile.Read(s.path, &ff); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return Config{}.Normalize(), nil
 		}
 		return Config{}, err
-	}
-	var ff fileFormat
-	if err := json.Unmarshal(raw, &ff); err != nil {
-		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
 	return ff.Config.Normalize(), nil
 }
 
 func (s *FileStore) Save(cfg Config) error {
-	cfg = cfg.Normalize()
-
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-
-	ff := fileFormat{Version: 1, Config: cfg}
-	b, err := json.MarshalIndent(ff, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return jsonfile.Write(s.path, fileFormat{Version: 1, Config: cfg.Normalize()})
 }

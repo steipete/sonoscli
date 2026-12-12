@@ -13,20 +13,6 @@ func TestLooksLikeDirectMedia(t *testing.T) {
 	}
 }
 
-func TestLooksLikeYouTube(t *testing.T) {
-	t.Parallel()
-
-	for _, rawURL := range []string{
-		"https://www.youtube.com/watch?v=abc",
-		"https://music.youtube.com/watch?v=abc",
-		"https://youtu.be/abc",
-	} {
-		if !LooksLikeYouTube(rawURL) {
-			t.Fatalf("expected %s to look like YouTube", rawURL)
-		}
-	}
-}
-
 func TestSourceDisplayFields(t *testing.T) {
 	t.Parallel()
 

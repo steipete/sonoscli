@@ -58,4 +58,4 @@ sonos play youtube --name "Kitchen" --radio "https://www.youtube.com/watch?v=-n_
 
 ## How it works
 
-The command runs `yt-dlp --no-playlist -f <selector> -j <url>`, reads the selected format URL and title from JSON, then calls `AVTransport.SetAVTransportURI` followed by `AVTransport.Play`.
+The command runs `yt-dlp --no-warnings --no-playlist -f <selector> -j -- <url>`, reads the selected format URL and title from JSON, then calls `AVTransport.SetAVTransportURI` followed by `AVTransport.Play`.

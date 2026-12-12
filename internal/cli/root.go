@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -24,15 +26,11 @@ type rootFlags struct {
 func Execute() error {
 	rootCmd, _, err := newRootCmd()
 	if err != nil {
+		// Cobra reports command errors itself, but it is not running yet.
+		_, _ = fmt.Fprintln(os.Stderr, "Error:", err)
 		return err
 	}
-	ctx := context.Background()
-	rootCmd.SetContext(ctx)
-
-	if err := rootCmd.Execute(); err != nil {
-		return err
-	}
-	return nil
+	return rootCmd.ExecuteContext(context.Background())
 }
 
 var (

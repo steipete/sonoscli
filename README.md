@@ -65,6 +65,7 @@ playing. This starts playback immediately; it does not queue the URL as "play ne
 Smart URL streaming:
 - Install `yt-dlp` and `ffmpeg` for `sonos play-url`.
 - `play-url` resolves common media pages, pipes `yt-dlp` sources into `ffmpeg`, transcodes to a local MP3 stream, sends the resolved title/provider to Sonos metadata, and exits the proxy when playback ends or goes idle.
+- On Unix, the proxy runs in its own session so playback can continue after you close the terminal. If Sonos rejects playback setup or playlist queueing, `play-url` stops the proxy immediately.
 - Unambiguous YouTube / YouTube Music playlist URLs (`?list=…` without `?v=…`) are auto-detected and enqueued track-by-track. Use `--playlist`, `--no-playlist`, and `--playlist-limit` to control playlist handling.
 
 ## Install / build
@@ -480,6 +481,7 @@ Snake-case aliases (`default_room`, `default_timeout`) are accepted too.
 
 ## Troubleshooting
 
+- A config parse error names the local JSON file to repair.
 - `discover` is empty:
   - If SSDP yields no usable topology, `sonoscli` scans local IPv4 subnets for port `1400` and asks the first speaker it finds for topology. Each scan stays within the interface subnet and covers at most a /24.
   - Ensure Wi‑Fi client isolation is off and you’re on the same LAN/subnet.

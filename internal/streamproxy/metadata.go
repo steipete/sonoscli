@@ -6,18 +6,12 @@ import (
 	"strings"
 )
 
-const DefaultFormat = "bestaudio[ext=m4a][acodec!=none]/bestaudio[acodec^=mp4a]/bestaudio[acodec!=none]/bestaudio"
-
 type Source struct {
-	URL       string `json:"url"`
-	InputURL  string `json:"inputUrl,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Provider  string `json:"provider,omitempty"`
-	Thumbnail string `json:"thumbnail,omitempty"`
-	UseYTDLP  bool   `json:"useYTDLP,omitempty"`
-	FormatID  string `json:"formatId,omitempty"`
-	Ext       string `json:"ext,omitempty"`
-	ACodec    string `json:"acodec,omitempty"`
+	URL      string `json:"url"`
+	InputURL string `json:"inputUrl,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	UseYTDLP bool   `json:"useYTDLP,omitempty"`
 	// DurationSeconds is the known finite duration of the source, in seconds.
 	// When > 0 the proxy treats the response as a finite track (no icy-*
 	// headers) so Sonos schedules the next-queue-entry advance instead of
@@ -74,13 +68,4 @@ func LooksLikeDirectMedia(rawURL string) bool {
 	default:
 		return false
 	}
-}
-
-func LooksLikeYouTube(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
-	return host == "youtube.com" || host == "music.youtube.com" || host == "youtu.be" || strings.HasSuffix(host, ".youtube.com")
 }

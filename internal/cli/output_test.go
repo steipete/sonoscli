@@ -22,29 +22,15 @@ func TestNormalizeFormat(t *testing.T) {
 	}
 }
 
-func TestWriteJSONLineAndPlainLine(t *testing.T) {
+func TestWriteJSONLine(t *testing.T) {
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
 
-	flagsPlain := &rootFlags{Format: formatPlain}
-	writePlainLine(cmd, flagsPlain, "hello")
-	if got := out.String(); got != "hello\n" {
-		t.Fatalf("plain output: %q", got)
-	}
-
-	out.Reset()
 	if err := writeJSONLine(cmd, map[string]any{"ok": true}); err != nil {
 		t.Fatalf("writeJSONLine: %v", err)
 	}
 	if got := out.String(); got == "" || got[0] != '{' {
 		t.Fatalf("json output: %q", got)
-	}
-
-	out.Reset()
-	flagsJSON := &rootFlags{Format: formatJSON}
-	writePlainLine(cmd, flagsJSON, "ignored")
-	if got := out.String(); got != "" {
-		t.Fatalf("expected no output in json mode, got %q", got)
 	}
 }

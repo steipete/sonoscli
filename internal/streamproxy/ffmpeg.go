@@ -74,15 +74,3 @@ func (s *Server) ffmpegStdinCommand(ctx context.Context) *exec.Cmd {
 		"pipe:1",
 	)
 }
-
-func (s *Server) ytDLPDownloadCommand(ctx context.Context, sourceURL string) *exec.Cmd {
-	//nolint:gosec // yt-dlp path is configured by CLI flag; the source URL was supplied by the user.
-	return exec.CommandContext(ctx, strings.TrimSpace(s.cfg.YTDLPPath),
-		"--no-playlist",
-		"--no-warnings",
-		"--quiet",
-		"-f", strings.TrimSpace(s.cfg.Format),
-		"-o", "-",
-		sourceURL,
-	)
-}

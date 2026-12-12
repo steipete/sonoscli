@@ -15,6 +15,8 @@ internal/cli/              # Cobra commands, flag plumbing, output formatting
 internal/sonos/            # SOAP client, SSDP, topology, AVTransport, ContentDirectory, RenderingControl
 internal/spotify/          # Optional Spotify Web API client (client credentials only)
 internal/streamproxy/      # Short-lived local MP3 proxy for play-url
+internal/ytdlp/            # Shared yt-dlp resolution, playlist enumeration, and download commands
+internal/jsonfile/         # Shared JSON reads and atomic file replacement
 internal/scenes/           # Scene snapshots and storage
 internal/appconfig/        # Local config file (~/.config/sonoscli/config.json)
 ```
@@ -55,7 +57,7 @@ Only the actions actually needed by the CLI are wired up. Adding a new action is
 
 ## Stream proxy
 
-`sonos play-url` starts a detached local daemon for web audio. The foreground command resolves the target speaker, chooses a LAN-reachable local IP, writes a one-shot proxy config, waits for a tokenized health check, then points Sonos at the generated `http://<local-ip>:<port>/...mp3` URL.
+`sonos play-url` starts a detached local daemon for web audio. The foreground command resolves the target speaker, chooses a LAN-reachable local IP, and writes a private config file unique to that launch. It removes the file after the tokenized health check confirms readiness or startup fails. Once ready, it points Sonos at the generated `http://<local-ip>:<port>/...mp3` URL.
 
 The daemon keeps Sonos on a simple MP3 stream while your machine handles the messy side:
 
@@ -64,7 +66,7 @@ The daemon keeps Sonos on a simple MP3 stream while your machine handles the mes
 - HLS-only YouTube formats are downloaded by `yt-dlp` and piped into `ffmpeg`;
 - YouTube / YouTube Music playlists expose one local MP3 path per track, then queue those paths with Sonos metadata.
 
-The proxy exits after EOF or an idle timeout, so normal `play-url` usage does not leave a permanent server behind.
+The proxy exits after EOF or an idle timeout. On Unix, it runs in a separate session to survive terminal closure. The foreground command stops it if setting up playback or queueing tracks fails.
 
 ## Output
 

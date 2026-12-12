@@ -55,7 +55,7 @@ func TestHeadHonorsICYMetadataRequest(t *testing.T) {
 	req.Header.Set("Icy-MetaData", "1")
 	rec := httptest.NewRecorder()
 
-	srv.handleStream(rec, req)
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 
 	if got := rec.Result().Header.Get("icy-metaint"); got != "8192" {
 		t.Fatalf("icy-metaint = %q, want 8192", got)
@@ -118,7 +118,7 @@ func TestHandleStreamCopiesFFmpegOutput(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 	rec := httptest.NewRecorder()
 
-	srv.handleStream(rec, req)
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -139,7 +139,7 @@ func TestHandleStreamFallsBackToSourceURLWhenInputURLEmpty(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 	rec := httptest.NewRecorder()
 
-	srv.handleStream(rec, req)
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -153,24 +153,30 @@ func TestHandleStreamPipesYTDLPThroughFFmpeg(t *testing.T) {
 	t.Parallel()
 
 	ffmpeg := fakeFFmpegEchoStdin(t)
-	ytDLP := fakeYTDLP(t)
+	ytDLP := filepath.Join(t.TempDir(), "yt-dlp")
+	script := `#!/bin/sh
+[ "$#" -eq 9 ] && [ "$6" = "-o" ] && [ "$7" = "-" ] &&
+  [ "$8" = "--" ] && [ "$9" = "--version" ] || exit 1
+printf '%s' 'downloaded media'
+`
+	if err := os.WriteFile(ytDLP, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake yt-dlp: %v", err)
+	}
 	srv := NewServer(ServerConfig{
-		Source:     Source{URL: "https://example.com/page", UseYTDLP: true},
+		Source:     Source{URL: "--version", UseYTDLP: true},
 		FFmpegPath: ffmpeg,
 		YTDLPPath:  ytDLP,
 	})
 	req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 	rec := httptest.NewRecorder()
 
-	srv.handleStream(rec, req)
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	// fakeYTDLP without -g/-j flags writes its JSON template to stdout; fakeFFmpegEchoStdin
-	// copies stdin to stdout, so the response body must contain that JSON.
-	if !strings.Contains(rec.Body.String(), `"title":"Track Title"`) {
-		t.Fatalf("expected yt-dlp output piped through ffmpeg in body, got %q", rec.Body.String())
+	if got := rec.Body.String(); got != "downloaded media" {
+		t.Fatalf("expected yt-dlp output piped through ffmpeg in body, got %q", got)
 	}
 }
 
@@ -181,7 +187,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		srv := NewServer(ServerConfig{})
 		req := httptest.NewRequest(http.MethodPost, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleStream(rec, req)
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
 		}
@@ -194,7 +200,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleStream(rec, req)
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -207,7 +213,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleStream(rec, req)
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -221,7 +227,7 @@ func TestHandleStreamErrors(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/stream.mp3", nil)
 		rec := httptest.NewRecorder()
-		srv.handleStream(rec, req)
+		srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -241,7 +247,7 @@ func TestHandleStreamWritesICYMetadata(t *testing.T) {
 	req.Header.Set("Icy-MetaData", "1")
 	rec := httptest.NewRecorder()
 
-	srv.handleStream(rec, req)
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -271,7 +277,7 @@ func TestHandleStreamFiniteTrackIgnoresICYMetadataRequest(t *testing.T) {
 	req.Header.Set("Icy-MetaData", "1")
 	rec := httptest.NewRecorder()
 
-	srv.handleStream(rec, req)
+	srv.handleTrackStream(rec, req, srv.cfg.Tracks[0])
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -430,6 +436,75 @@ func TestServeHandlesStreamOverHTTP(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("server did not stop")
+	}
+}
+
+func TestServeDrainsActiveMediaWorkerOnCancel(t *testing.T) {
+	t.Parallel()
+
+	ffmpeg := filepath.Join(t.TempDir(), "ffmpeg")
+	script := `#!/bin/sh
+if [ "$1" = "--warmup" ]; then
+  exit 0
+fi
+if [ "$1" = "-version" ]; then
+  printf '%s\n' 'ffmpeg version test'
+  exit 0
+fi
+printf '%s\n' 'stream started'
+exec /bin/cat /dev/zero
+`
+	if err := os.WriteFile(ffmpeg, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	waitForExecutable(t, ffmpeg)
+	addr := "127.0.0.1:" + freeTestTCPPort(t)
+	srv := NewServer(ServerConfig{
+		Addr:       addr,
+		Source:     Source{URL: "https://example.com/episode.mp3"},
+		FFmpegPath: ffmpeg,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	requestCtx, cancelRequest := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancelRequest()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, "http://"+addr+DefaultPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp *http.Response
+	for {
+		resp, err = http.DefaultClient.Do(req)
+		if err == nil {
+			break
+		}
+		if requestCtx.Err() != nil {
+			t.Fatalf("start local stream: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if line, err := bufio.NewReader(resp.Body).ReadString('\n'); line != "stream started\n" || err != nil {
+		t.Fatalf("stream worker output = %q, %v", line, err)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-requestCtx.Done():
+		t.Fatal("server did not drain its stream on shutdown")
+	}
+	srv.mu.Lock()
+	active := srv.active
+	srv.mu.Unlock()
+	if active != 0 {
+		t.Fatalf("Serve returned with %d active stream workers", active)
 	}
 }
 
@@ -598,28 +673,7 @@ func TestShutdownWhenDone(t *testing.T) {
 	}
 }
 
-func TestShutdownWhenIdleAfterServed(t *testing.T) {
-	t.Parallel()
-
-	srv := NewServer(ServerConfig{IdleTimeout: time.Millisecond})
-	srv.mu.Lock()
-	srv.served = true
-	srv.mu.Unlock()
-	httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
-	done := make(chan struct{})
-	go func() {
-		srv.shutdownWhenDone(context.Background(), httpSrv)
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("shutdown did not observe idle timeout")
-	}
-}
-
-func TestShutdownWhenIdleBeforeServed(t *testing.T) {
+func TestShutdownWhenIdle(t *testing.T) {
 	t.Parallel()
 
 	srv := NewServer(ServerConfig{IdleTimeout: time.Millisecond})

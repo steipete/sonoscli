@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/spf13/cobra"
 )
@@ -49,11 +48,4 @@ func writeOK(cmd *cobra.Command, flags *rootFlags, action string, extra map[stri
 		out[k] = v
 	}
 	return writeJSON(cmd, out)
-}
-
-func writePlainLine(cmd *cobra.Command, flags *rootFlags, s string) {
-	if isJSON(flags) {
-		return
-	}
-	_, _ = fmt.Fprintln(cmd.OutOrStdout(), s)
 }

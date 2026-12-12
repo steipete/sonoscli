@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -48,23 +47,18 @@ func TestPlayURLPlaylistCmdEnqueuesAllTracksAndPlaysFromFirst(t *testing.T) {
 	fake := &fakePlaylistClient{}
 	var gotCfg streamproxy.ServerConfig
 
-	origEnumerator := playlistEnumerator
 	origTarget := newPlaylistTarget
 	origLaunch := launchStreamDaemon
 	origLocalIP := chooseLocalIP
 	t.Cleanup(func() {
-		playlistEnumerator = origEnumerator
 		newPlaylistTarget = origTarget
 		launchStreamDaemon = origLaunch
 		chooseLocalIP = origLocalIP
 	})
 
-	playlistEnumerator = func(ctx context.Context, ytDLPPath, rawURL string, limit int) ([]playlistTrack, error) {
-		return []playlistTrack{
-			{ID: "aaa", Title: "Alpha", URL: "https://www.youtube.com/watch?v=aaa", Provider: "YouTube"},
-			{ID: "bbb", Title: "Bravo", URL: "https://www.youtube.com/watch?v=bbb", Provider: "YouTube"},
-		}, nil
-	}
+	ytDLP := writeFakeYTDLPPlaylist(t, `NA	NA	Youtube	aaa	191	Alpha
+NA	NA	Youtube	bbb	245.5	Bravo
+`)
 	newPlaylistTarget = func(ctx context.Context, flags *rootFlags) (playlistTarget, error) {
 		return playlistTarget{client: fake, ip: "192.168.0.21"}, nil
 	}
@@ -78,7 +72,7 @@ func TestPlayURLPlaylistCmdEnqueuesAllTracksAndPlaysFromFirst(t *testing.T) {
 
 	cmd.SetOut(newDiscardWriter())
 	cmd.SetErr(newDiscardWriter())
-	cmd.SetArgs([]string{"--port", "8877", "https://music.youtube.com/playlist?list=foo"})
+	cmd.SetArgs([]string{"--yt-dlp", ytDLP, "--port", "8877", "https://music.youtube.com/playlist?list=foo"})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
 	if err := cmd.ExecuteContext(context.Background()); err != nil {
@@ -112,15 +106,11 @@ func TestPlayURLPlaylistCmdReturnsErrorWhenPlaylistEmpty(t *testing.T) {
 	flags := &rootFlags{Name: "Office", Timeout: 2 * time.Second}
 	cmd := newPlayURLCmd(flags)
 
-	origEnumerator := playlistEnumerator
-	t.Cleanup(func() { playlistEnumerator = origEnumerator })
-	playlistEnumerator = func(ctx context.Context, ytDLPPath, rawURL string, limit int) ([]playlistTrack, error) {
-		return nil, nil
-	}
+	ytDLP := writeTestExecutable(t, "yt-dlp", "#!/bin/sh\nexit 0\n")
 
 	cmd.SetOut(newDiscardWriter())
 	cmd.SetErr(newDiscardWriter())
-	cmd.SetArgs([]string{"https://music.youtube.com/playlist?list=foo"})
+	cmd.SetArgs([]string{"--yt-dlp", ytDLP, "https://music.youtube.com/playlist?list=foo"})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
 	err := cmd.ExecuteContext(context.Background())
@@ -133,106 +123,15 @@ func TestPlayURLPlaylistCmdReturnsErrorWhenEnumerationFails(t *testing.T) {
 	flags := &rootFlags{Name: "Office", Timeout: 2 * time.Second}
 	cmd := newPlayURLCmd(flags)
 
-	origEnumerator := playlistEnumerator
-	t.Cleanup(func() { playlistEnumerator = origEnumerator })
-	playlistEnumerator = func(ctx context.Context, ytDLPPath, rawURL string, limit int) ([]playlistTrack, error) {
-		return nil, errors.New("boom")
-	}
+	ytDLP := writeTestExecutable(t, "yt-dlp", "#!/bin/sh\necho boom >&2\nexit 1\n")
 
 	cmd.SetOut(newDiscardWriter())
 	cmd.SetErr(newDiscardWriter())
-	cmd.SetArgs([]string{"https://music.youtube.com/playlist?list=foo"})
+	cmd.SetArgs([]string{"--yt-dlp", ytDLP, "https://music.youtube.com/playlist?list=foo"})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestEnumerateYTDLPPlaylistParsesIDsTitlesAndDurations(t *testing.T) {
-	t.Parallel()
-
-	ytDLP := writeFakeYTDLPPlaylist(t, `https://music.youtube.com/watch?v=aaa	https://music.youtube.com/watch?v=aaa	Youtube	aaa	191	First Track
-https://music.youtube.com/watch?v=bbb	https://music.youtube.com/watch?v=bbb	Youtube	bbb	245.5	Second Track
-NA	NA	Youtube	ccc	NA	Third Track
-`)
-
-	tracks, err := enumerateYTDLPPlaylist(context.Background(), ytDLP, "https://music.youtube.com/playlist?list=foo", 0)
-	if err != nil {
-		t.Fatalf("enumerate: %v", err)
-	}
-	if len(tracks) != 3 {
-		t.Fatalf("len(tracks) = %d, want 3", len(tracks))
-	}
-	if tracks[0].ID != "aaa" || tracks[0].Title != "First Track" {
-		t.Fatalf("tracks[0] = %+v", tracks[0])
-	}
-	if tracks[0].Duration != 191*time.Second {
-		t.Fatalf("tracks[0].Duration = %s, want 3m11s", tracks[0].Duration)
-	}
-	if tracks[1].Duration != time.Duration(245.5*float64(time.Second)) {
-		t.Fatalf("tracks[1].Duration = %s, want 4m05.5s", tracks[1].Duration)
-	}
-	if tracks[2].Duration != 0 {
-		t.Fatalf("tracks[2].Duration = %s, want zero (NA)", tracks[2].Duration)
-	}
-	if tracks[2].Provider != "Youtube" {
-		t.Fatalf("tracks[2].Provider = %q", tracks[2].Provider)
-	}
-	if tracks[2].URL != "https://www.youtube.com/watch?v=ccc" {
-		t.Fatalf("tracks[2].URL = %q", tracks[2].URL)
-	}
-}
-
-func TestEnumerateYTDLPPlaylistFallsBackToIDWhenTitleMissing(t *testing.T) {
-	t.Parallel()
-
-	// Two lines: one with only an id+missing duration, one fully populated.
-	ytDLP := writeFakeYTDLPPlaylist(t, "NA\tNA\tYoutube\tloneid\tNA\t\nNA\tNA\tYoutube\tidtwo\t120\tWith Title\n")
-
-	tracks, err := enumerateYTDLPPlaylist(context.Background(), ytDLP, "https://example.com/playlist", 0)
-	if err != nil {
-		t.Fatalf("enumerate: %v", err)
-	}
-	if len(tracks) != 2 {
-		t.Fatalf("len(tracks) = %d, want 2", len(tracks))
-	}
-	if tracks[0].Title != "loneid" {
-		t.Fatalf("expected fallback title = id, got %q", tracks[0].Title)
-	}
-	if tracks[1].Title != "With Title" || tracks[1].Duration != 2*time.Minute {
-		t.Fatalf("tracks[1] = %+v", tracks[1])
-	}
-}
-
-func TestEnumerateYTDLPPlaylistUsesGenericWebpageURLs(t *testing.T) {
-	t.Parallel()
-
-	ytDLP := writeFakeYTDLPPlaylist(t, "https://example.com/watch/1\tNA\tExample	ex1\t42\tExternal Track\n")
-
-	tracks, err := enumerateYTDLPPlaylist(context.Background(), ytDLP, "https://example.com/playlist", 0)
-	if err != nil {
-		t.Fatalf("enumerate: %v", err)
-	}
-	if len(tracks) != 1 {
-		t.Fatalf("len(tracks) = %d, want 1", len(tracks))
-	}
-	if tracks[0].URL != "https://example.com/watch/1" {
-		t.Fatalf("URL = %q", tracks[0].URL)
-	}
-	if tracks[0].Provider != "Example" {
-		t.Fatalf("Provider = %q", tracks[0].Provider)
-	}
-}
-
-func TestEnumerateYTDLPPlaylistErrorsWithoutUsableNonYouTubeURL(t *testing.T) {
-	t.Parallel()
-
-	ytDLP := writeFakeYTDLPPlaylist(t, "NA\tlocal-id\tGeneric\tabc\t12\tNo URL\n")
-
-	_, err := enumerateYTDLPPlaylist(context.Background(), ytDLP, "https://example.com/playlist", 0)
-	if err == nil || !strings.Contains(err.Error(), "usable URL") {
-		t.Fatalf("expected usable URL error, got %v", err)
+	if err := cmd.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "yt-dlp failed: boom") {
+		t.Fatalf("expected playlist enumeration error, got %v", err)
 	}
 }
 
@@ -244,18 +143,6 @@ func TestLooksLikePlaylistURLDoesNotAutoDetectYoutuBeVideoLinks(t *testing.T) {
 	}
 	if !looksLikePlaylistURL("https://music.youtube.com/playlist?list=PL123") {
 		t.Fatalf("music.youtube.com playlist should auto-detect")
-	}
-}
-
-func TestEnumerateYTDLPPlaylistReturnsErrorWhenYTDLPFails(t *testing.T) {
-	t.Parallel()
-
-	script := "#!/bin/sh\necho 'ERROR: invalid url' 1>&2\nexit 1\n"
-	path := writeTestExecutable(t, "yt-dlp", script)
-
-	_, err := enumerateYTDLPPlaylist(context.Background(), path, "https://example.com/x", 0)
-	if err == nil {
-		t.Fatalf("expected error")
 	}
 }
 

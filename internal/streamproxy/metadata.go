@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-const DefaultFormat = "bestaudio[ext=m4a][acodec!=none]/bestaudio[acodec^=mp4a]/bestaudio[acodec!=none]/bestaudio"
-
 type Source struct {
 	URL       string `json:"url"`
 	InputURL  string `json:"inputUrl,omitempty"`
@@ -74,13 +72,4 @@ func LooksLikeDirectMedia(rawURL string) bool {
 	default:
 		return false
 	}
-}
-
-func LooksLikeYouTube(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
-	return host == "youtube.com" || host == "music.youtube.com" || host == "youtu.be" || strings.HasSuffix(host, ".youtube.com")
 }

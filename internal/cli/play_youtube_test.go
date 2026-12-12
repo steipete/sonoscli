@@ -2,62 +2,32 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 )
-
-type fakeYouTubeResolver struct {
-	stream youtubeStream
-	err    error
-	gotURL string
-	gotOpt youtubeResolveOptions
-}
-
-func (f *fakeYouTubeResolver) Resolve(ctx context.Context, url string, opts youtubeResolveOptions) (youtubeStream, error) {
-	f.gotURL = url
-	f.gotOpt = opts
-	return f.stream, f.err
-}
 
 func TestPlayYouTubeCmd(t *testing.T) {
 	flags := &rootFlags{Name: "Kitchen", Timeout: 2 * time.Second}
 	cmd := newPlayYouTubeCmd(flags)
 
 	fakeSource := &fakeSourceClient{}
-	fakeResolver := &fakeYouTubeResolver{
-		stream: youtubeStream{
-			Title:    "Set Title",
-			URL:      "https://rr.example/audio.m4a",
-			FormatID: "140",
-			Ext:      "m4a",
-			ACodec:   "mp4a.40.2",
-		},
-	}
-
 	origClient := newSourceClient
-	origResolver := newYouTubeResolver
-	t.Cleanup(func() {
-		newSourceClient = origClient
-		newYouTubeResolver = origResolver
-	})
+	t.Cleanup(func() { newSourceClient = origClient })
 	newSourceClient = func(ctx context.Context, flags *rootFlags) (sourceClient, error) {
 		return fakeSource, nil
 	}
-	newYouTubeResolver = func(path string) youtubeResolver {
-		if path != "/tmp/yt-dlp" {
-			t.Fatalf("unexpected yt-dlp path: %q", path)
-		}
-		return fakeResolver
-	}
+	ytDLP := writeTestExecutable(t, "yt-dlp", `#!/bin/sh
+[ "$#" -eq 7 ] && [ "$3" = "-f" ] && [ "$4" = "bestaudio" ] &&
+  [ "$6" = "--" ] && [ "$7" = "--version" ] || exit 1
+`+fakeYouTubeOutput)
 
 	cmd.SetOut(newDiscardWriter())
 	cmd.SetErr(newDiscardWriter())
 	cmd.SetArgs([]string{
-		"--yt-dlp", "/tmp/yt-dlp",
+		"--yt-dlp", ytDLP,
 		"--media-format", "bestaudio",
-		"https://www.youtube.com/watch?v=abc",
+		"--", "--version",
 	})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
@@ -65,12 +35,6 @@ func TestPlayYouTubeCmd(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if fakeResolver.gotURL != "https://www.youtube.com/watch?v=abc" {
-		t.Fatalf("unexpected resolver url: %q", fakeResolver.gotURL)
-	}
-	if fakeResolver.gotOpt.Format != "bestaudio" {
-		t.Fatalf("unexpected format: %q", fakeResolver.gotOpt.Format)
-	}
 	if fakeSource.uri != "https://rr.example/audio.m4a" {
 		t.Fatalf("unexpected uri: %q", fakeSource.uri)
 	}
@@ -87,29 +51,16 @@ func TestPlayYouTubeCmdRadio(t *testing.T) {
 	cmd := newPlayYouTubeCmd(flags)
 
 	fakeSource := &fakeSourceClient{}
-	fakeResolver := &fakeYouTubeResolver{
-		stream: youtubeStream{
-			Title: "Set Title",
-			URL:   "https://rr.example/audio.m4a",
-		},
-	}
-
 	origClient := newSourceClient
-	origResolver := newYouTubeResolver
-	t.Cleanup(func() {
-		newSourceClient = origClient
-		newYouTubeResolver = origResolver
-	})
+	t.Cleanup(func() { newSourceClient = origClient })
 	newSourceClient = func(ctx context.Context, flags *rootFlags) (sourceClient, error) {
 		return fakeSource, nil
 	}
-	newYouTubeResolver = func(path string) youtubeResolver {
-		return fakeResolver
-	}
+	ytDLP := writeTestExecutable(t, "yt-dlp", "#!/bin/sh\n"+fakeYouTubeOutput)
 
 	cmd.SetOut(newDiscardWriter())
 	cmd.SetErr(newDiscardWriter())
-	cmd.SetArgs([]string{"--radio", "https://www.youtube.com/watch?v=abc"})
+	cmd.SetArgs([]string{"--yt-dlp", ytDLP, "--radio", "https://www.youtube.com/watch?v=abc"})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
 	if err := cmd.ExecuteContext(context.Background()); err != nil {
@@ -128,17 +79,11 @@ func TestPlayYouTubeCmdResolverError(t *testing.T) {
 	flags := &rootFlags{Name: "Kitchen", Timeout: 2 * time.Second}
 	cmd := newPlayYouTubeCmd(flags)
 
-	fakeResolver := &fakeYouTubeResolver{err: errors.New("boom")}
-
-	origResolver := newYouTubeResolver
-	t.Cleanup(func() { newYouTubeResolver = origResolver })
-	newYouTubeResolver = func(path string) youtubeResolver {
-		return fakeResolver
-	}
+	ytDLP := writeTestExecutable(t, "yt-dlp", "#!/bin/sh\necho boom >&2\nexit 1\n")
 
 	cmd.SetOut(newDiscardWriter())
 	cmd.SetErr(newDiscardWriter())
-	cmd.SetArgs([]string{"https://www.youtube.com/watch?v=abc"})
+	cmd.SetArgs([]string{"--yt-dlp", ytDLP, "https://www.youtube.com/watch?v=abc"})
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
 	if err := cmd.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "boom") {
@@ -146,42 +91,7 @@ func TestPlayYouTubeCmdResolverError(t *testing.T) {
 	}
 }
 
-func TestParseYTDLPStream(t *testing.T) {
-	stream, err := parseYTDLPStream([]byte(`{
-		"title": "Video Title",
-		"url": "https://rr.example/audio.m4a",
-		"webpage_url": "https://www.youtube.com/watch?v=abc",
-		"format_id": "140",
-		"ext": "m4a",
-		"acodec": "mp4a.40.2"
-	}`))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if stream.Title != "Video Title" || stream.URL != "https://rr.example/audio.m4a" || stream.FormatID != "140" {
-		t.Fatalf("unexpected stream: %+v", stream)
-	}
-}
-
-func TestYTDLPResolverResolve(t *testing.T) {
-	t.Parallel()
-
-	script := `#!/bin/sh
-if [ "${1:-}" = "fail" ]; then
-  echo nope >&2
-  exit 1
-fi
-cat <<'JSON'
-{"title":"Video Title","url":"https://rr.example/audio.m4a","webpage_url":"https://www.youtube.com/watch?v=abc","format_id":"140","ext":"m4a","acodec":"mp4a.40.2"}
+const fakeYouTubeOutput = `cat <<'JSON'
+{"title":"Set Title","url":"https://rr.example/audio.m4a","format_id":"140","ext":"m4a","acodec":"mp4a.40.2"}
 JSON
 `
-	path := writeTestExecutable(t, "yt-dlp", script)
-
-	stream, err := (ytDLPResolver{path: path}).Resolve(context.Background(), "https://www.youtube.com/watch?v=abc", youtubeResolveOptions{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if stream.SourceURL != "https://www.youtube.com/watch?v=abc" || stream.URL != "https://rr.example/audio.m4a" {
-		t.Fatalf("unexpected stream: %+v", stream)
-	}
-}

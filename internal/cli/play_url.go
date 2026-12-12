@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/sonos"
 	"github.com/steipete/sonoscli/internal/streamproxy"
+	"github.com/steipete/sonoscli/internal/ytdlp"
 )
 
 type playURLTarget struct {
@@ -157,9 +158,9 @@ func newPlayURLCmd(flags *rootFlags) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&resolverMode, "resolver", "auto", "Resolver mode: auto|direct|yt-dlp")
-	cmd.Flags().StringVar(&ytDLPPath, "yt-dlp", "yt-dlp", "Path to yt-dlp")
+	cmd.Flags().StringVar(&ytDLPPath, "yt-dlp", ytdlp.DefaultPath, "Path to yt-dlp")
 	cmd.Flags().StringVar(&ffmpegPath, "ffmpeg", "ffmpeg", "Path to ffmpeg")
-	cmd.Flags().StringVar(&mediaFormat, "media-format", streamproxy.DefaultFormat, "yt-dlp media format selector")
+	cmd.Flags().StringVar(&mediaFormat, "media-format", ytdlp.DefaultFormat, "yt-dlp media format selector")
 	cmd.Flags().StringVar(&title, "title", "", "Override display title")
 	cmd.Flags().StringVar(&provider, "provider", "", "Override provider/source label")
 	cmd.Flags().StringVar(&bitrate, "bitrate", "192k", "MP3 proxy bitrate")

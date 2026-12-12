@@ -1,0 +1,92 @@
+package ytdlp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os/exec"
+	"strings"
+)
+
+const (
+	DefaultPath   = "yt-dlp"
+	DefaultFormat = "bestaudio[ext=m4a][acodec!=none]/bestaudio[acodec^=mp4a]/bestaudio[acodec!=none]/bestaudio"
+)
+
+type Runner struct {
+	Path   string
+	Format string
+}
+
+type Stream struct {
+	Title      string `json:"title"`
+	URL        string `json:"url"`
+	WebpageURL string `json:"webpage_url"`
+	Extractor  string `json:"extractor_key"`
+	Thumbnail  string `json:"thumbnail"`
+	FormatID   string `json:"format_id"`
+	Ext        string `json:"ext"`
+	ACodec     string `json:"acodec"`
+}
+
+func (r Runner) Resolve(ctx context.Context, rawURL string) (Stream, error) {
+	output, err := run(r.mediaCommand(ctx, rawURL, "-j"))
+	if err != nil {
+		return Stream{}, err
+	}
+
+	var stream Stream
+	if err := json.Unmarshal(output, &stream); err != nil {
+		return Stream{}, fmt.Errorf("parse yt-dlp json: %w", err)
+	}
+	if strings.TrimSpace(stream.URL) == "" {
+		return Stream{}, fmt.Errorf("yt-dlp did not return a playable stream url")
+	}
+	return stream, nil
+}
+
+func (r Runner) Download(ctx context.Context, rawURL string) *exec.Cmd {
+	return r.mediaCommand(ctx, rawURL, "--quiet", "-o", "-")
+}
+
+func (r Runner) mediaCommand(ctx context.Context, rawURL string, args ...string) *exec.Cmd {
+	format := strings.TrimSpace(r.Format)
+	if format == "" {
+		format = DefaultFormat
+	}
+	return r.command(ctx, rawURL, append([]string{"--no-playlist", "-f", format}, args...)...)
+}
+
+func (r Runner) command(ctx context.Context, rawURL string, args ...string) *exec.Cmd {
+	path := strings.TrimSpace(r.Path)
+	if path == "" {
+		path = DefaultPath
+	}
+	args = append([]string{"--no-warnings"}, args...)
+	args = append(args, "--", rawURL)
+	return exec.CommandContext(ctx, path, args...) //nolint:gosec // Executable is configured by the CLI and the URL follows the option terminator.
+}
+
+func run(cmd *exec.Cmd) ([]byte, error) {
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return nil, fmt.Errorf("yt-dlp failed: %s", detail)
+		}
+		return nil, fmt.Errorf("yt-dlp failed: %w", err)
+	}
+	return output, nil
+}
+
+func LooksLikeYouTube(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
+	return host == "youtube.com" || host == "music.youtube.com" || host == "youtu.be" || strings.HasSuffix(host, ".youtube.com")
+}

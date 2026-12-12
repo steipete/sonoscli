@@ -15,6 +15,7 @@ internal/cli/              # Cobra commands, flag plumbing, output formatting
 internal/sonos/            # SOAP client, SSDP, topology, AVTransport, ContentDirectory, RenderingControl
 internal/spotify/          # Optional Spotify Web API client (client credentials only)
 internal/streamproxy/      # Short-lived local MP3 proxy for play-url
+internal/ytdlp/            # Shared yt-dlp resolution, playlist enumeration, and download commands
 internal/scenes/           # Scene snapshots and storage
 internal/appconfig/        # Local config file (~/.config/sonoscli/config.json)
 ```

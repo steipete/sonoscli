@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+**Highlights:** Volume and mute finally act on the room you name, named commands answer in about a tenth of a second instead of two, YouTube plays again, and applying a scene no longer stops the music.
+
+### Changed
+- `volume` and `mute` act on the named room, as documented, instead of the coordinator of its group. JSON output adds `speakerIP`. Use `group volume` and `group mute` for the whole group.
+- Named commands use the first speaker that gives a good answer instead of waiting for every speaker, and `status` reads its values in parallel.
+- `--name` accepts a unique part of a room name in every command, not only in `group`.
+- `play youtube` uses the same local stream proxy as `play-url`, because YouTube no longer serves the direct URLs it used to hand to the speaker. It now needs `ffmpeg`; `--radio` is deprecated and has no effect.
+- `play-url` and `play youtube` wait until real audio reaches the speaker and report its state in JSON. If none arrives they fail and name the log file.
+- Prefer Go 1.27.5 for source, CI, Docker and release builds while keeping Go 1.26 as the minimum.
+
+### Fixed
+- YouTube videos and playlists play again. `play-url` repeated a slow lookup for every connection until the speaker gave up, yet reported success, and playlists stopped at the second track. The lookup now happens once, one track ahead, and the speaker receives silence while a slow source starts.
+- `scene apply` changes only the groups that differ, so applying a scene no longer interrupts rooms that are already right. `scene apply --only` keeps or restores the room's saved group instead of kicking it out. Volume and mute are set before a room joins a playing group. Thanks @SebTardif.
+- `watch` reports the track, artist, album, URI and duration, which were silently dropped, adds `nowPlaying` to JSON events, and renews its subscriptions instead of going silent when they expire.
+- Commands right after a group change act on the new group. Other speakers can report the old one for several seconds, so each room is now asked about its own group.
+- Discovery no longer fails when the first network packet is refused, for example right after installation on macOS or with some VPNs, and it ignores outdated speaker lists kept by unbonded subs.
+- The subnet scan respects the interface's network mask and skips point-to-point links.
+- Commands that timed out are not sent twice, so a track is no longer queued or skipped twice.
+- `status` reports an unreachable speaker instead of printing empty values and volume 0.
+- `volume set` rejects values outside 0-100 instead of turning 200 into 100.
+- A missing volume or mute value is an error instead of 0 or off, so `scene save` cannot store silence by accident.
+- `group`, `linein` and `tv` honour `--ip` without running discovery.
+- `group status` prints groups and rooms in a stable order, omits groups without a visible room, and never prints `null` members in JSON.
+- `smapi` listings honour `--format tsv`, and tabs or line breaks inside values no longer break a TSV row.
+- SMAPI token refreshes without a private key are accepted, and a failed save is reported.
+- Room names with spaces complete correctly in bash, zsh and fish.
+- A damaged config file is reported by name. Every command used to exit without any message.
+- Each `play-url` launch has its own settings and an unguessable stream address, its daemon stops when the speaker rejects the stream, and closing the terminal no longer stops playback.
+- Spotify Web API search skips the empty rows Spotify returns for playlists.
+- Documentation: correct `jq` examples, config file locations and SMAPI linking steps.
+
 ## [0.3.6] - 2026-11-15
 
 **Highlights:** Protect saved scenes when speaker reads fail, honor explicit speaker IPs, and prevent playback from starting at an unrelated queue position.

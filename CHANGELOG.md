@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-17
+
+**Highlights:** The Sonos Radio shortcuts in your favorites play, and TuneIn search finds stations again.
+
 ### Added
 - `favorites open` plays favorites that are radio folders, such as the Sonos Radio shortcuts "Trending Now" and "Discover Sonos Radio". It starts the first station; `--item N` picks another.
 - Sonos Radio can be searched without linking an account.

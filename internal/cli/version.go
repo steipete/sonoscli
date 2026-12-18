@@ -2,4 +2,4 @@ package cli
 
 // Version is the CLI version reported by `sonos --version`.
 // Keep in sync with CHANGELOG.md.
-const Version = "0.4.0"
+const Version = "0.4.1"

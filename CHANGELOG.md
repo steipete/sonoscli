@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-21
+
+**Highlights:** Room names with tabs or line breaks no longer shift columns or split rows in TSV output.
+
 ### Fixed
 - Keep one TSV row per room in `discover` and `group status` when a name contains tabs or line breaks.
 

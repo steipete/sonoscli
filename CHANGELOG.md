@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Keep one TSV row per room in `discover` and `group status` when a name contains tabs or line breaks.
+
 ## [0.4.1] - 2026-12-17
 
 **Highlights:** The Sonos Radio shortcuts in your favorites play, and TuneIn search finds stations again.

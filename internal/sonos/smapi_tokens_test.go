@@ -6,20 +6,13 @@ import (
 	"time"
 )
 
-func TestFileSMAPITokenStore_SaveLoadHas(t *testing.T) {
+func TestFileSMAPITokenStore_SaveLoad(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "tokens.json")
 
-	if _, err := NewFileSMAPITokenStore(""); err == nil {
-		t.Fatalf("expected error")
-	}
-	s, err := NewFileSMAPITokenStore(path)
-	if err != nil {
-		t.Fatalf("NewFileSMAPITokenStore: %v", err)
-	}
-
-	if s.Has("svc", "hh") {
-		t.Fatalf("expected Has=false for missing file")
+	s := &FileSMAPITokenStore{path: path}
+	if _, ok, err := s.Load("svc", "hh"); err != nil || ok {
+		t.Fatalf("Load missing file: ok=%v err=%v", ok, err)
 	}
 	if _, ok, err := s.Load("", "hh"); err != nil || ok {
 		t.Fatalf("Load empty keys: ok=%v err=%v", ok, err)
@@ -44,9 +37,6 @@ func TestFileSMAPITokenStore_SaveLoadHas(t *testing.T) {
 	now := time.Date(2025, 12, 13, 0, 0, 0, 0, time.UTC)
 	if err := s.Save("svc", "hh", SMAPITokenPair{AuthToken: "a", PrivateKey: "b", UpdatedAt: now}); err != nil {
 		t.Fatalf("Save: %v", err)
-	}
-	if !s.Has("svc", "hh") {
-		t.Fatalf("expected Has=true")
 	}
 	pair, ok, err := s.Load("svc", "hh")
 	if err != nil || !ok {

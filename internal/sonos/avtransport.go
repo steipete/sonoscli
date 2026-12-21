@@ -6,28 +6,24 @@ import (
 	"strconv"
 )
 
-func (c *Client) Play(ctx context.Context) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "Play", map[string]string{
+func (c *Client) transportAction(ctx context.Context, action string) error {
+	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, action, map[string]string{
 		"InstanceID": "0",
 		"Speed":      "1",
 	})
 	return err
+}
+
+func (c *Client) Play(ctx context.Context) error {
+	return c.transportAction(ctx, "Play")
 }
 
 func (c *Client) Pause(ctx context.Context) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "Pause", map[string]string{
-		"InstanceID": "0",
-		"Speed":      "1",
-	})
-	return err
+	return c.transportAction(ctx, "Pause")
 }
 
 func (c *Client) Stop(ctx context.Context) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "Stop", map[string]string{
-		"InstanceID": "0",
-		"Speed":      "1",
-	})
-	return err
+	return c.transportAction(ctx, "Stop")
 }
 
 // StopOrNoop attempts to stop playback. Some sources (e.g. TV input via
@@ -44,19 +40,11 @@ func (c *Client) StopOrNoop(ctx context.Context) error {
 }
 
 func (c *Client) Next(ctx context.Context) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "Next", map[string]string{
-		"InstanceID": "0",
-		"Speed":      "1",
-	})
-	return err
+	return c.transportAction(ctx, "Next")
 }
 
 func (c *Client) Previous(ctx context.Context) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "Previous", map[string]string{
-		"InstanceID": "0",
-		"Speed":      "1",
-	})
-	return err
+	return c.transportAction(ctx, "Previous")
 }
 
 // PreviousOrRestart attempts to go to the previous track. If the device

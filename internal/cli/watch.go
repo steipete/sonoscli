@@ -324,8 +324,6 @@ func newWatchCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-var watchTSVEscaper = strings.NewReplacer("\t", " ", "\r", " ", "\n", " ")
-
 func writeWatchEvent(cmd *cobra.Command, flags *rootFlags, ev watchEvent) {
 	if isJSON(flags) {
 		if item, ok := sonos.ParseNowPlaying(ev.Vars["current_track_meta_data"]); ok {
@@ -338,7 +336,7 @@ func writeWatchEvent(cmd *cobra.Command, flags *rootFlags, ev watchEvent) {
 	keys := slices.Sorted(maps.Keys(ev.Vars))
 	if isTSV(flags) {
 		for _, k := range keys {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s\n", ev.Time.Format(time.RFC3339Nano), ev.Service, ev.SID, k, watchTSVEscaper.Replace(ev.Vars[k]))
+			_ = writeTSVRow(cmd.OutOrStdout(), ev.Time.Format(time.RFC3339Nano), ev.Service, ev.SID, k, ev.Vars[k])
 		}
 		return
 	}

@@ -12,7 +12,7 @@ import (
 )
 
 type favoritesClient interface {
-	ListFavorites(ctx context.Context, start, count int) (sonos.FavoritesPage, error)
+	ListFavorites(ctx context.Context, start, count int) (sonos.ContentPage, error)
 	PlayFavorite(ctx context.Context, favorite sonos.DIDLItem) error
 	PlayFavoriteFolder(ctx context.Context, folder sonos.FavoriteFolder, station int, store sonos.SMAPITokenStore) (sonos.FavoriteFolderSelection, error)
 }
@@ -52,18 +52,7 @@ func newFavoritesListCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if isJSON(flags) {
-				return writeJSON(cmd, page)
-			}
-			rows := make([][]string, 0, len(page.Items))
-			for _, it := range page.Items {
-				title := it.Item.Title
-				if title == "" {
-					title = it.Item.ID
-				}
-				rows = append(rows, []string{strconv.Itoa(it.Position), title, it.Item.URI})
-			}
-			return writeTable(cmd, flags, []string{"POS", "TITLE", "URI"}, rows)
+			return writeContentPage(cmd, flags, page)
 		},
 	}
 
@@ -141,7 +130,7 @@ func newFavoritesOpenCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func openFavorite(cmd *cobra.Command, flags *rootFlags, c favoritesClient, favorite sonos.FavoriteItem, item int) error {
+func openFavorite(cmd *cobra.Command, flags *rootFlags, c favoritesClient, favorite sonos.ContentItem, item int) error {
 	ctx := cmd.Context()
 	folder, isFolder := sonos.ParseFavoriteFolder(favorite.Item)
 	if !isFolder {

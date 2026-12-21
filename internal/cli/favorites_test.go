@@ -10,22 +10,22 @@ import (
 )
 
 type fakeFavoritesClient struct {
-	page sonos.FavoritesPage
+	page sonos.ContentPage
 
 	playCalls int
 	lastItem  sonos.DIDLItem
 }
 
-func (f *fakeFavoritesClient) ListFavorites(ctx context.Context, start, count int) (sonos.FavoritesPage, error) {
+func (f *fakeFavoritesClient) ListFavorites(ctx context.Context, start, count int) (sonos.ContentPage, error) {
 	if count == 1 {
 		if start >= 0 && start < len(f.page.Items) {
-			return sonos.FavoritesPage{
-				Items:          []sonos.FavoriteItem{f.page.Items[start]},
+			return sonos.ContentPage{
+				Items:          []sonos.ContentItem{f.page.Items[start]},
 				NumberReturned: 1,
 				TotalMatches:   len(f.page.Items),
 			}, nil
 		}
-		return sonos.FavoritesPage{Items: nil, NumberReturned: 0, TotalMatches: len(f.page.Items)}, nil
+		return sonos.ContentPage{Items: nil, NumberReturned: 0, TotalMatches: len(f.page.Items)}, nil
 	}
 	return f.page, nil
 }
@@ -45,8 +45,8 @@ func TestFavoritesListJSON(t *testing.T) {
 	cmd := newFavoritesListCmd(flags)
 
 	fake := &fakeFavoritesClient{
-		page: sonos.FavoritesPage{
-			Items: []sonos.FavoriteItem{
+		page: sonos.ContentPage{
+			Items: []sonos.ContentItem{
 				{Position: 1, Item: sonos.DIDLItem{Title: "Fav 1", URI: "x://1"}},
 			},
 			NumberReturned: 1,
@@ -78,8 +78,8 @@ func TestFavoritesOpenByIndex(t *testing.T) {
 	cmd := newFavoritesOpenCmd(flags)
 
 	fake := &fakeFavoritesClient{
-		page: sonos.FavoritesPage{
-			Items: []sonos.FavoriteItem{
+		page: sonos.ContentPage{
+			Items: []sonos.ContentItem{
 				{Position: 1, Item: sonos.DIDLItem{Title: "Fav 1", URI: "x://1"}},
 				{Position: 2, Item: sonos.DIDLItem{Title: "Fav 2", URI: "x://2"}},
 			},

@@ -25,7 +25,7 @@ sonos queue list --name "Kitchen" --format tsv | awk -F'\t' '{print $1, $3}'
 
 JSON shapes are versioned implicitly — additive changes (new fields) won't break consumers; renames go through a deprecation cycle.
 
-TSV output from `scene list`, `queue list`, `favorites list`, `search spotify`, and the SMAPI listings is headerless. Tabs, carriage returns, and newlines inside these cells become spaces.
+TSV output from `discover`, `group status`, `scene list`, `queue list`, `favorites list`, `search spotify`, and the SMAPI listings is headerless. Tabs, carriage returns, and newlines inside these cells become spaces.
 
 ## Exit codes
 

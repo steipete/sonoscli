@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -139,19 +138,7 @@ func newConfigUnsetCmd(flags *rootFlags) *cobra.Command {
 }
 
 func printConfigPlain(cmd *cobra.Command, cfg appconfig.Config) {
-	entries := map[string]string{
-		"defaultRoom":    cfg.DefaultRoom,
-		"defaultTimeout": cfg.DefaultTimeout,
-		"format":         cfg.Format,
-	}
-	keys := make([]string, 0, len(entries))
-	for k := range entries {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s=%s\n", k, entries[k])
-	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "defaultRoom=%s\ndefaultTimeout=%s\nformat=%s\n", cfg.DefaultRoom, cfg.DefaultTimeout, cfg.Format)
 }
 
 func getConfigKey(cfg appconfig.Config, key string) (string, bool) {

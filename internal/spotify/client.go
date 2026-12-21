@@ -27,9 +27,9 @@ const (
 )
 
 func ParseSearchType(s string) (SearchType, error) {
-	switch SearchType(strings.ToLower(strings.TrimSpace(s))) {
+	switch typ := SearchType(strings.ToLower(strings.TrimSpace(s))); typ {
 	case TypeTrack, TypeAlbum, TypePlaylist, TypeShow, TypeEpisode:
-		return SearchType(strings.ToLower(strings.TrimSpace(s))), nil
+		return typ, nil
 	default:
 		return "", fmt.Errorf("invalid type %q (use track|album|playlist|show|episode)", s)
 	}

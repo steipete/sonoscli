@@ -57,9 +57,6 @@ func (c *Client) Subscribe(ctx context.Context, eventPath string, callbackURL st
 
 	sid := strings.TrimSpace(resp.Header.Get("SID"))
 	if sid == "" {
-		sid = strings.TrimSpace(resp.Header.Get("Sid"))
-	}
-	if sid == "" {
 		return Subscription{}, fmt.Errorf("subscribe response missing SID header")
 	}
 

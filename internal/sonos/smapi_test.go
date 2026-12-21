@@ -26,11 +26,6 @@ func newMemTokenStore() *memTokenStore {
 	return &memTokenStore{m: map[string]SMAPITokenPair{}}
 }
 
-func (s *memTokenStore) Has(serviceID, householdID string) bool {
-	_, ok := s.m[smapiTokenKey(serviceID, householdID)]
-	return ok
-}
-
 func (s *memTokenStore) Load(serviceID, householdID string) (SMAPITokenPair, bool, error) {
 	if s.loadErr != nil {
 		return SMAPITokenPair{}, false, s.loadErr
@@ -438,10 +433,7 @@ func checkSMAPIArgOrder(t *testing.T, w http.ResponseWriter, body []byte, want .
 	var request struct {
 		Args []struct{ XMLName xml.Name } `xml:",any"`
 	}
-	payload, err := extractSOAPBodyFirstChild(body)
-	if err == nil {
-		err = xml.Unmarshal(payload, &request)
-	}
+	err := decodeSOAPBody(body, &request)
 	var names []string
 	for _, arg := range request.Args {
 		names = append(names, arg.XMLName.Local)
@@ -452,4 +444,21 @@ func checkSMAPIArgOrder(t *testing.T, w http.ResponseWriter, body []byte, want .
 		return false
 	}
 	return true
+}
+
+func TestDecodeSOAPBody(t *testing.T) {
+	const start = `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Header><title>ignore</title></s:Header><s:Body>`
+	const end = `</s:Body></s:Envelope>`
+	var out struct {
+		Title string `xml:"title"`
+	}
+	payload := start + `<result xmlns="urn:music"><title>A &amp; B</title></result><other><title>ignore</title></other>` + end
+	if err := decodeSOAPBody([]byte(payload), &out); err != nil || out.Title != "A & B" {
+		t.Fatalf("title = %q, err = %v", out.Title, err)
+	}
+	for _, invalid := range []string{start + end, start + "<broken>" + end, "<Body><result/></Body>"} {
+		if err := decodeSOAPBody([]byte(invalid), &out); err == nil {
+			t.Errorf("accepted invalid response %q", invalid)
+		}
+	}
 }

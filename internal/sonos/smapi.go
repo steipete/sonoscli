@@ -442,17 +442,9 @@ type soapArg struct {
 }
 
 func (c *SMAPIClient) smapiCallInto(ctx context.Context, method string, args []soapArg, out any, opts smapiCallOptions) error {
-	raw, err := c.smapiCall(ctx, method, args, opts)
-	if err != nil {
-		return err
-	}
-	return xml.Unmarshal(raw, out)
-}
-
-func (c *SMAPIClient) smapiCall(ctx context.Context, method string, args []soapArg, opts smapiCallOptions) ([]byte, error) {
 	endpointURL := strings.TrimSpace(c.Service.SecureURI)
 	if endpointURL == "" {
-		return nil, errors.New("missing service SecureUri")
+		return errors.New("missing service SecureUri")
 	}
 
 	linkAuth := c.Service.Auth == MusicServiceAuthDeviceLink || c.Service.Auth == MusicServiceAuthAppLink
@@ -463,48 +455,48 @@ func (c *SMAPIClient) smapiCall(ctx context.Context, method string, args []soapA
 		if loadToken {
 			stored, ok, err := c.TokenStore.Load(c.Service.ID, c.HouseholdID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if ok {
 				pair = &stored
 			} else if refreshed {
-				return nil, errors.New(authHint)
+				return errors.New(authHint)
 			}
 		}
 		resp, err := c.sendSMAPIRequest(ctx, endpointURL, method, args, pair)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if resp.statusCode == http.StatusOK {
-			return extractSOAPBodyFirstChild(resp.body)
+			return decodeSOAPBody(resp.body, out)
 		}
 		if resp.statusCode != http.StatusInternalServerError {
-			return nil, smapiHTTPError(resp.statusCode, resp.status, resp.body)
+			return smapiHTTPError(resp.statusCode, resp.status, resp.body)
 		}
 		fault, ok := parseSOAPFault(resp.body)
 		if !ok {
-			return nil, smapiHTTPError(resp.statusCode, resp.status, resp.body)
+			return smapiHTTPError(resp.statusCode, resp.status, resp.body)
 		}
 		if loadToken && pair == nil {
-			return nil, fmt.Errorf("%s (%s: %s)", authHint, fault.FaultCode, fault.FaultString)
+			return fmt.Errorf("%s (%s: %s)", authHint, fault.FaultCode, fault.FaultString)
 		}
 		if refreshed {
-			return nil, fmt.Errorf("smapi fault after refresh: %s: %s", fault.FaultCode, fault.FaultString)
+			return fmt.Errorf("smapi fault after refresh: %s: %s", fault.FaultCode, fault.FaultString)
 		}
 		if !strings.Contains(fault.FaultCode, "Client.TokenRefreshRequired") {
-			return nil, fmt.Errorf("smapi fault: %s: %s", fault.FaultCode, fault.FaultString)
+			return fmt.Errorf("smapi fault: %s: %s", fault.FaultCode, fault.FaultString)
 		}
 
 		token, key := extractAuthTokenPair(resp.body)
 		if token == "" {
-			return nil, fmt.Errorf("token refresh required but no new token found: %s", fault.FaultCode)
+			return fmt.Errorf("token refresh required but no new token found: %s", fault.FaultCode)
 		}
 		if key == "" {
 			// Services must repeat an unchanged key. If one forgets, dropping the stored
 			// key would force the user to relink; token-only accounts have none to keep.
 			stored, _, err := c.TokenStore.Load(c.Service.ID, c.HouseholdID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			key = stored.PrivateKey
 		}
@@ -515,7 +507,7 @@ func (c *SMAPIClient) smapiCall(ctx context.Context, method string, args []soapA
 			DeviceID:    c.DeviceID,
 			HouseholdID: c.HouseholdID,
 		}); err != nil {
-			return nil, fmt.Errorf("save refreshed SMAPI credentials: %w", err)
+			return fmt.Errorf("save refreshed SMAPI credentials: %w", err)
 		}
 	}
 }
@@ -634,68 +626,30 @@ func boolToInt(v bool) int {
 	return 0
 }
 
-func extractSOAPBodyFirstChild(raw []byte) ([]byte, error) {
+func decodeSOAPBody(raw []byte, out any) error {
 	dec := xml.NewDecoder(bytes.NewReader(raw))
-	const soapEnvNS = "http://schemas.xmlsoap.org/soap/envelope/"
+	body := xml.Name{Space: "http://schemas.xmlsoap.org/soap/envelope/", Local: "Body"}
 	inBody := false
-	bodyDepth := 0
-	var buf bytes.Buffer
-	var enc *xml.Encoder
-	var captureDepth int
-
 	for {
 		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return errors.New("missing soap body content")
+		}
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return nil, err
+			return err
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if !inBody {
-				if t.Name.Space == soapEnvNS && t.Name.Local == "Body" {
-					inBody = true
-					bodyDepth = 1
-				}
-				continue
-			}
-			if inBody && captureDepth == 0 && bodyDepth == 1 {
-				// First child of Body.
-				enc = xml.NewEncoder(&buf)
-				_ = enc.EncodeToken(t)
-				captureDepth = 1
-				continue
-			}
-			if captureDepth > 0 {
-				_ = enc.EncodeToken(t)
-				captureDepth++
-				continue
-			}
-			bodyDepth++
-		case xml.EndElement:
-			if captureDepth > 0 {
-				_ = enc.EncodeToken(t)
-				captureDepth--
-				if captureDepth == 0 {
-					_ = enc.Flush()
-					return buf.Bytes(), nil
-				}
-				continue
-			}
 			if inBody {
-				bodyDepth--
-				if bodyDepth == 0 {
-					inBody = false
-				}
+				return dec.DecodeElement(out, &t)
 			}
-		case xml.CharData:
-			if captureDepth > 0 {
-				_ = enc.EncodeToken(t)
+			inBody = t.Name == body
+		case xml.EndElement:
+			if t.Name == body {
+				inBody = false
 			}
 		}
 	}
-	return nil, errors.New("missing soap body content")
 }
 
 type soapFault struct {

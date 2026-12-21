@@ -12,38 +12,13 @@ import (
 	"time"
 )
 
-type memSMAPITokenStore struct {
-	tokens map[string]SMAPITokenPair
-}
-
-func (m *memSMAPITokenStore) Has(serviceID, householdID string) bool {
-	_, ok, _ := m.Load(serviceID, householdID)
-	return ok
-}
-
-func (m *memSMAPITokenStore) Load(serviceID, householdID string) (SMAPITokenPair, bool, error) {
-	if m.tokens == nil {
-		return SMAPITokenPair{}, false, nil
-	}
-	p, ok := m.tokens[smapiTokenKey(serviceID, householdID)]
-	return p, ok, nil
-}
-
-func (m *memSMAPITokenStore) Save(serviceID, householdID string, pair SMAPITokenPair) error {
-	if m.tokens == nil {
-		m.tokens = map[string]SMAPITokenPair{}
-	}
-	m.tokens[smapiTokenKey(serviceID, householdID)] = pair
-	return nil
-}
-
 func TestNewSMAPIClient(t *testing.T) {
 	t.Parallel()
 
-	if _, err := NewSMAPIClient(context.Background(), nil, MusicServiceDescriptor{SecureURI: "x"}, &memSMAPITokenStore{}); err == nil {
+	if _, err := NewSMAPIClient(context.Background(), nil, MusicServiceDescriptor{SecureURI: "x"}, newMemTokenStore()); err == nil {
 		t.Fatalf("expected error for nil speaker")
 	}
-	if _, err := NewSMAPIClient(context.Background(), &Client{}, MusicServiceDescriptor{}, &memSMAPITokenStore{}); err == nil {
+	if _, err := NewSMAPIClient(context.Background(), &Client{}, MusicServiceDescriptor{}, newMemTokenStore()); err == nil {
 		t.Fatalf("expected error for missing SecureURI")
 	}
 	if _, err := NewSMAPIClient(context.Background(), &Client{}, MusicServiceDescriptor{SecureURI: "x"}, nil); err == nil {
@@ -82,7 +57,7 @@ func TestNewSMAPIClient(t *testing.T) {
 		Port: 1400,
 		HTTP: &http.Client{Timeout: time.Second, Transport: rt},
 	}
-	store := &memSMAPITokenStore{}
+	store := newMemTokenStore()
 	svc := MusicServiceDescriptor{ID: "2311", Name: "Spotify", SecureURI: "https://example.invalid/smapi", Auth: MusicServiceAuthDeviceLink}
 
 	sm, err := NewSMAPIClient(context.Background(), speaker, svc, store)
@@ -141,7 +116,7 @@ func TestSMAPIClient_BeginAndCompleteAuthentication_DeviceLink(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	store := &memSMAPITokenStore{}
+	store := newMemTokenStore()
 	sm := &SMAPIClient{
 		httpClient: srv.Client(),
 		Service: MusicServiceDescriptor{
@@ -196,10 +171,7 @@ func TestSMAPIClient_CompleteAuthentication_AcceptsTokenWithoutPrivateKey(t *tes
 	}))
 	t.Cleanup(srv.Close)
 
-	store, err := NewFileSMAPITokenStore(filepath.Join(t.TempDir(), "tokens.json"))
-	if err != nil {
-		t.Fatalf("NewFileSMAPITokenStore: %v", err)
-	}
+	store := &FileSMAPITokenStore{path: filepath.Join(t.TempDir(), "tokens.json")}
 	sm := &SMAPIClient{
 		httpClient:  srv.Client(),
 		Service:     MusicServiceDescriptor{ID: "233", Name: "Pocket Casts", SecureURI: srv.URL, Auth: MusicServiceAuthDeviceLink},
@@ -239,7 +211,7 @@ func TestSMAPIClient_CompleteAuthentication_RejectsMissingAuthToken(t *testing.T
 	}))
 	t.Cleanup(srv.Close)
 
-	store := &memSMAPITokenStore{}
+	store := newMemTokenStore()
 	sm := &SMAPIClient{
 		httpClient:  srv.Client(),
 		Service:     MusicServiceDescriptor{ID: "233", SecureURI: srv.URL, Auth: MusicServiceAuthDeviceLink},
@@ -251,7 +223,7 @@ func TestSMAPIClient_CompleteAuthentication_RejectsMissingAuthToken(t *testing.T
 	if _, err := sm.CompleteAuthentication(context.Background(), "ABCD", ""); err == nil {
 		t.Fatal("expected missing auth token error")
 	}
-	if store.Has(sm.Service.ID, sm.HouseholdID) {
+	if _, ok, err := store.Load(sm.Service.ID, sm.HouseholdID); err != nil || ok {
 		t.Fatal("missing auth token must not be stored")
 	}
 }
@@ -306,7 +278,7 @@ func TestSMAPIClient_BeginAuthentication_AppLinkAndSearchCategories(t *testing.T
 		Service:     MusicServiceDescriptor{Name: "Svc", SecureURI: srv.URL + "/smapi", Auth: MusicServiceAuthAppLink},
 		HouseholdID: "Sonos_TEST",
 		DeviceID:    "DEV",
-		TokenStore:  &memSMAPITokenStore{},
+		TokenStore:  newMemTokenStore(),
 	}
 	begin, err := sm3.BeginAuthentication(context.Background())
 	if err != nil {
@@ -387,7 +359,7 @@ func TestSMAPIClient_BeginAuthentication_AppLinkAndSearchCategories(t *testing.T
 		Service:     MusicServiceDescriptor{ID: "204", Name: "Apple Music", SecureURI: srv2.URL + "/smapi", Auth: MusicServiceAuthAppLink},
 		HouseholdID: "Sonos_TEST",
 		DeviceID:    "DEV",
-		TokenStore:  &memSMAPITokenStore{},
+		TokenStore:  newMemTokenStore(),
 	}
 	appleBegin, err := smApple.BeginAuthentication(context.Background())
 	if err != nil {

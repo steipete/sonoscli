@@ -2,11 +2,8 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,8 +22,6 @@ func (f *fakeSpotifyEnqueuer) EnqueueSpotify(ctx context.Context, input string, 
 	f.opts = opts
 	return 7, f.err
 }
-
-func (f *fakeSpotifyEnqueuer) CoordinatorIP() string { return "192.0.2.7" }
 
 type fakeSMAPISearcher struct {
 	result sonos.SMAPISearchResult
@@ -49,9 +44,9 @@ func TestPlaySpotifyCmdSuccessJSON(t *testing.T) {
 		newSpotifyEnqueuer = origEnq
 		newSMAPISearcher = origSearch
 	})
-	newSpotifyEnqueuer = func(c *sonos.Client) spotifyEnqueuer {
-		if c.IP != testCoordinatorIP {
-			t.Errorf("enqueue client IP = %s", c.IP)
+	newSpotifyEnqueuer = func(ip string, _ time.Duration) sonosEnqueuer {
+		if ip != testCoordinatorIP {
+			t.Errorf("enqueue client IP = %s", ip)
 		}
 		return enq
 	}
@@ -64,13 +59,16 @@ func TestPlaySpotifyCmdSuccessJSON(t *testing.T) {
 		}}, sonos.MusicServiceDescriptor{ID: "2311", Name: serviceName, Auth: sonos.MusicServiceAuthDeviceLink}, nil
 	}
 
-	cmd.SetOut(newDiscardWriter())
-	cmd.SetErr(newDiscardWriter())
-	cmd.SetArgs([]string{"--enqueue", "--title", "Override", "query"})
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	out, err := execute(t, cmd, "--enqueue", "--title", "Override", "query")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		CoordinatorIP string
+		EnqueuedPos   int
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.CoordinatorIP != testCoordinatorIP || result.EnqueuedPos != 7 {
+		t.Fatalf("play spotify output = %s, %v", out, err)
 	}
 	if enq.input != "spotify:track:abc" {
 		t.Fatalf("input = %q", enq.input)
@@ -104,7 +102,7 @@ func TestPlaySpotifyCmdResultErrors(t *testing.T) {
 				newSpotifyEnqueuer = origEnq
 				newSMAPISearcher = origSearch
 			})
-			newSpotifyEnqueuer = func(*sonos.Client) spotifyEnqueuer {
+			newSpotifyEnqueuer = func(string, time.Duration) sonosEnqueuer {
 				return &fakeSpotifyEnqueuer{}
 			}
 			newSMAPISearcher = func(ctx context.Context, speaker *sonos.Client, serviceName string) (smapiSearcher, sonos.MusicServiceDescriptor, error) {
@@ -142,77 +140,4 @@ func TestPlaySpotifyCmdDependencyErrors(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "topology unavailable") {
 		t.Fatalf("expected dependency error, got %v", err)
 	}
-}
-
-func TestRealSpotifyEnqueuer_EnqueueSpotify(t *testing.T) {
-	t.Parallel()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/xml/device_description.xml", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-		_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<root>
-  <device>
-    <deviceType>urn:schemas-upnp-org:device:ZonePlayer:1</deviceType>
-    <manufacturer>Sonos, Inc.</manufacturer>
-    <roomName>Office</roomName>
-    <UDN>uuid:RINCON_OFFICE1400</UDN>
-  </device>
-</root>`))
-	})
-	mux.HandleFunc("/MediaRenderer/AVTransport/Control", func(w http.ResponseWriter, r *http.Request) {
-		action := r.Header.Get("SOAPACTION")
-		switch {
-		case strings.Contains(action, "AVTransport:1#AddURIToQueue"):
-			_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:AddURIToQueueResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
-      <FirstTrackNumberEnqueued>1</FirstTrackNumberEnqueued>
-    </u:AddURIToQueueResponse>
-  </s:Body>
-</s:Envelope>`))
-		case strings.Contains(action, "AVTransport:1#SetAVTransportURI"):
-			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:SetAVTransportURIResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"></u:SetAVTransportURIResponse></s:Body></s:Envelope>`))
-		case strings.Contains(action, "AVTransport:1#Seek"):
-			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:SeekResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"></u:SeekResponse></s:Body></s:Envelope>`))
-		case strings.Contains(action, "AVTransport:1#Play"):
-			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:PlayResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"></u:PlayResponse></s:Body></s:Envelope>`))
-		default:
-			t.Fatalf("unexpected SOAPACTION: %q", action)
-		}
-	})
-
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	u, _ := url.Parse(srv.URL)
-	port, _ := strconv.Atoi(u.Port())
-
-	c := &sonos.Client{
-		IP:   u.Hostname(),
-		Port: port,
-		HTTP: srv.Client(),
-	}
-
-	enq := realSpotifyEnqueuer{c: c}
-	if got := enq.CoordinatorIP(); got != c.IP {
-		t.Fatalf("CoordinatorIP: %q", got)
-	}
-
-	pos, err := enq.EnqueueSpotify(context.Background(), "spotify:track:abc", sonos.EnqueueOptions{
-		Title:   "X",
-		PlayNow: true,
-	})
-	if err != nil {
-		t.Fatalf("EnqueueSpotify: %v", err)
-	}
-	if pos != 1 {
-		t.Fatalf("expected pos=1, got %d", pos)
-	}
-
-	// Ensure wrapper passes through context cancellation cleanly.
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	c.HTTP.Timeout = 10 * time.Second
-	_, _ = enq.EnqueueSpotify(ctx, "spotify:track:abc", sonos.EnqueueOptions{Title: "X"})
 }

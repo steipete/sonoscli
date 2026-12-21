@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"sort"
 
 	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/sonos"
@@ -29,27 +28,20 @@ func newDiscoverCmd(flags *rootFlags) *cobra.Command {
 				devices = []sonos.Device{}
 			}
 
-			sort.Slice(devices, func(i, j int) bool {
-				if devices[i].Name == devices[j].Name {
-					return devices[i].IP < devices[j].IP
-				}
-				return devices[i].Name < devices[j].Name
-			})
-
-			if len(devices) == 0 {
-				// JSON output has a sensible empty representation (`[]`) for scripts.
-				if isJSON(flags) {
-					return writeJSON(cmd, devices)
-				}
-				return errors.New("no speakers found (try increasing --timeout)")
-			}
-
 			if isJSON(flags) {
 				return writeJSON(cmd, devices)
 			}
-
+			if len(devices) == 0 {
+				return errors.New("no speakers found (try increasing --timeout)")
+			}
 			for _, d := range devices {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", d.Name, d.IP, d.UDN)
+				if isTSV(flags) {
+					if err := writeTSVRow(cmd.OutOrStdout(), d.Name, d.IP, d.UDN); err != nil {
+						return err
+					}
+				} else if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", d.Name, d.IP, d.UDN); err != nil {
+					return err
+				}
 			}
 			return nil
 		},

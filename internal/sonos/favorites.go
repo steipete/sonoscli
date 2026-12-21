@@ -11,46 +11,8 @@ import (
 	"strings"
 )
 
-type FavoriteItem struct {
-	Position int      `json:"position"` // 1-based
-	Item     DIDLItem `json:"item"`
-}
-
-type FavoritesPage struct {
-	Items          []FavoriteItem `json:"items"`
-	NumberReturned int            `json:"numberReturned"`
-	TotalMatches   int            `json:"totalMatches"`
-	UpdateID       int            `json:"updateID"`
-}
-
-func (c *Client) ListFavorites(ctx context.Context, start, count int) (FavoritesPage, error) {
-	if start < 0 {
-		start = 0
-	}
-	if count <= 0 {
-		count = 100
-	}
-	br, err := c.Browse(ctx, "FV:2", start, count)
-	if err != nil {
-		return FavoritesPage{}, err
-	}
-	didlItems, err := ParseDIDLItems(br.Result)
-	if err != nil {
-		return FavoritesPage{}, err
-	}
-	items := make([]FavoriteItem, 0, len(didlItems))
-	for i, it := range didlItems {
-		items = append(items, FavoriteItem{
-			Position: start + i + 1,
-			Item:     it,
-		})
-	}
-	return FavoritesPage{
-		Items:          items,
-		NumberReturned: br.NumberReturned,
-		TotalMatches:   br.TotalMatches,
-		UpdateID:       br.UpdateID,
-	}, nil
+func (c *Client) ListFavorites(ctx context.Context, start, count int) (ContentPage, error) {
+	return c.listContent(ctx, "FV:2", start, count)
 }
 
 func (c *Client) PlayFavorite(ctx context.Context, favorite DIDLItem) error {
@@ -58,13 +20,7 @@ func (c *Client) PlayFavorite(ctx context.Context, favorite DIDLItem) error {
 	if uri == "" {
 		return fmt.Errorf("favorite %q has no URI", cmp.Or(favorite.Title, favorite.ID))
 	}
-	// Container favorites (service-side albums, playlists, browsable items)
-	// cannot be set as AVTransport URI directly — Sonos rejects them with
-	// UPnP 714. Clear the queue, append the container's tracks, then play from
-	// the first new track. This matches the Sonos app's behavior when you open
-	// an album/playlist favorite. Single-track stream URIs (TuneIn radio, Sonos
-	// Radio, etc.) are played directly via SetAVTransportURI; the queue is
-	// left untouched, also matching the app's behavior for radio favorites.
+	// Sonos rejects direct container playback with UPnP 714. Radio streams leave the queue intact.
 	if isContainerFavoriteURI(uri) {
 		if err := c.RemoveAllTracksFromQueue(ctx); err != nil {
 			return err
@@ -78,7 +34,7 @@ func (c *Client) PlayFavorite(ctx context.Context, favorite DIDLItem) error {
 			// we just cleared the queue, the first appended track is at 1.
 			first = 1
 		}
-		return c.playFromQueueTrack(ctx, first)
+		return c.PlayFromQueueTrack(ctx, first)
 	}
 	return c.PlayURI(ctx, uri, favorite.ResMD)
 }

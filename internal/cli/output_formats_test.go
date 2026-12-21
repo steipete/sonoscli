@@ -89,12 +89,11 @@ func TestStatusOutputFormats(t *testing.T) {
 
 func TestQueueAndFavoritesOutputFormats(t *testing.T) {
 	item := sonos.DIDLItem{ID: "id", Title: "Song", URI: "x://1"}
-	queue := &fakeQueueClient{page: sonos.QueuePage{
-		Items: []sonos.QueueItem{{Position: 1, Item: item}}, NumberReturned: 1, TotalMatches: 1, UpdateID: 2,
-	}}
-	favorites := &fakeFavoritesClient{page: sonos.FavoritesPage{
-		Items: []sonos.FavoriteItem{{Position: 1, Item: item}}, NumberReturned: 1, TotalMatches: 1, UpdateID: 2,
-	}}
+	page := sonos.ContentPage{
+		Items: []sonos.ContentItem{{Position: 1, Item: item}}, NumberReturned: 1, TotalMatches: 1, UpdateID: 2,
+	}
+	queue := &fakeQueueClient{page: page}
+	favorites := &fakeFavoritesClient{page: page}
 	origQueue, origFavorites := newQueueClient, newFavoritesClient
 	t.Cleanup(func() { newQueueClient, newFavoritesClient = origQueue, origFavorites })
 	newQueueClient = func(context.Context, *rootFlags) (queueClient, error) { return queue, nil }

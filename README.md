@@ -1,6 +1,6 @@
-# 🔊 sonoscli — Discover, group, and control Sonos
+# sonoscli
 
-`sonoscli` is a modern Go CLI to control Sonos speakers over your local network (UPnP/SOAP).
+Discover, group, and control Sonos speakers over your local network with `sonos` (UPnP/SOAP).
 
 ## Features
 
@@ -121,6 +121,8 @@ Discover speakers:
 ./sonos discover --all # include invisible/bonded devices (advanced)
 ```
 
+In `--format tsv` output, `discover` and `group status` replace tabs and line breaks inside fields with spaces. JSON preserves the original field values.
+
 Show status (text or JSON):
 
 ```bash
@@ -197,8 +199,7 @@ Apply a scene later:
 ./sonos scene apply "Evening"
 ```
 
-Apply changes only the groups that differ from the scene, then restores volume
-and mute. To apply just one saved room, use `./sonos scene apply "Evening" --only "Kitchen"`.
+Apply leaves groups as needed, restores volume and mute, then joins the saved groups. To apply just one saved room, use `./sonos scene apply "Evening" --only "Kitchen"`.
 See [Scenes](docs/scenes.md) for how single-room apply handles grouping.
 
 List / delete scenes:
@@ -428,7 +429,7 @@ make lint
 ```bash
 brew install golangci-lint
 # or:
-go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 ```
 
 ### pnpm helper scripts
@@ -449,7 +450,7 @@ pnpm sonos -- group status
 pnpm sonos -- queue list --name "Kitchen"
 ```
 
-CI runs: `gofmt` check, `go vet`, `go test`, and `golangci-lint`.
+Run `make ci` for formatting, coverage, race tests, lint, and vet. CI also tests the Go 1.26 minimum.
 
 ## Global flags
 

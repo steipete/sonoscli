@@ -42,14 +42,7 @@ func ParseSpotifyRef(input string) (SpotifyRef, bool) {
 			kind := SpotifyKind(strings.ToLower(parts[1]))
 			id := parts[2]
 			if isSupportedSpotifyKind(kind) && id != "" {
-				c := "spotify:" + string(kind) + ":" + id
-				return SpotifyRef{
-					Kind:        kind,
-					ID:          id,
-					Canonical:   c,
-					EncodedID:   encodeSpotifyID(c),
-					ServiceNums: []int{2311, 3079},
-				}, true
+				return newSpotifyRef(kind, id), true
 			}
 		}
 	}
@@ -63,6 +56,10 @@ func ParseSpotifyRef(input string) (SpotifyRef, bool) {
 	if !isSupportedSpotifyKind(kind) || id == "" {
 		return SpotifyRef{}, false
 	}
+	return newSpotifyRef(kind, id), true
+}
+
+func newSpotifyRef(kind SpotifyKind, id string) SpotifyRef {
 	c := "spotify:" + string(kind) + ":" + id
 	return SpotifyRef{
 		Kind:        kind,
@@ -70,7 +67,7 @@ func ParseSpotifyRef(input string) (SpotifyRef, bool) {
 		Canonical:   c,
 		EncodedID:   encodeSpotifyID(c),
 		ServiceNums: []int{2311, 3079},
-	}, true
+	}
 }
 
 func isSupportedSpotifyKind(kind SpotifyKind) bool {

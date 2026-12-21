@@ -61,9 +61,7 @@ Regression checks:
 - `sonos discover --format json` prints structured results
 - `sonos discover --format tsv` prints tab-separated output
 
-### 3) Volume + mute
-
-### 3.5) Config defaults
+### 3) Config defaults
 
 - `sonos config path` prints where config is stored
 - `sonos config set defaultRoom "Office"` then run a command without `--name`/`--ip`:
@@ -72,6 +70,7 @@ Regression checks:
 - `sonos config unset defaultTimeout`, then `sonos --help` should show `--timeout ... (default 15s)`
 - `sonos config unset defaultRoom` then run `sonos volume get` (should error and ask for `--name/--ip`)
 
+### 3.5) Volume and mute
 
 Pick a room:
 
@@ -86,7 +85,7 @@ Expected:
 
 ### 4) Grouping controls
 
-### Group volume/mute
+#### Group volume and mute
 
 Create a small temporary group (recommended: join `Pantry` to `Office`) and validate group-wide controls:
 
@@ -105,7 +104,7 @@ Pick a coordinator room and a second room:
 - `sonos group status` shows member as its own coordinator
 
 Optional:
-- `sonos group party --name "<coordinator>"` (joins all visible rooms)
+- `sonos group party --to "<coordinator>"` (joins all visible rooms)
 - `sonos group dissolve --name "<coordinator>"` (ungroups all members)
 - `sonos group solo --name "<room>"` (ensures it plays by itself)
 
@@ -184,7 +183,7 @@ Expected:
 
 ### 11) URL streaming proxy
 
-Use a room you can interrupt. The command starts a short-lived local daemon and returns after Sonos accepts the stream.
+Use a room you can interrupt. The command starts a short-lived local daemon and waits for audio delivery before reporting success.
 
 - `sonos play-url --name "<room>" "https://www.youtube.com/watch?v=-n_rdQIVahw"`
 - `sonos play-url --name "<room>" "https://example.com/podcast/episode.mp3"`
@@ -212,60 +211,3 @@ Expected:
 - `sonos completion powershell`
 
 Expected: prints a completion script to stdout.
-
-## Latest run (example record)
-
-Fill this in when doing an end-to-end run.
-
-- Date: `2025-12-13T17:55:22Z`
-- Commit SHA: `0253bd1`
-- Network: `192.168.0.0/24`
-- Discovery result (rooms found): `Bar, Bedroom, Hallway, Kitchen, Living Room, Master Bathroom, Office, Pantry`
-- Notes/issues:
-  - Verified: `sonos --version` prints `0.1.27`.
-  - Verified: `sonos discover --timeout 6s` finds all expected rooms; `sonos discover --all --format tsv` includes bonded/hidden devices; `sonos discover --format json` prints a JSON array.
-  - Verified: Config defaults:
-    - `sonos config set defaultRoom Office` makes `sonos volume get` work without `--name`/`--ip`.
-    - `sonos config set format tsv` affects default output format; reset to `plain` after.
-  - Verified: Spotify playback on Office:
-    - `sonos group solo --name Office` isolates `Office` for playback.
-    - `sonos open --name Office https://open.spotify.com/album/4o9BvaaFDTBLFxzK70GT1E?...` starts playback.
-    - `sonos queue list/play/remove/clear --name Office` works.
-  - Verified: Group controls:
-    - `sonos group join --name Pantry --to Office`
-    - `sonos group volume get/set --name Office`, `sonos group mute toggle --name Office`, `sonos group dissolve --name Office`
-  - Verified: Scenes:
-    - `sonos scene save/apply/list/delete __tmp_test` works.
-  - Verified: Favorites:
-    - `sonos favorites list --name Office` and `sonos favorites open --name Office --index 1` work.
-  - Verified: SMAPI / Spotify search:
-    - `sonos smapi services` and `sonos smapi search --service Spotify --category tracks "miles davis"` work.
-    - `sonos smapi search --open --name Office --index 1 "miles davis"` starts playback.
-    - `sonos smapi browse --service Spotify --id root` works (drill into returned container ids).
-  - Verified: `sonos group unjoin --name Pantry` removes it from the Bar group (restored afterward).
-  - Verified: Mute toggle:
-    - `sonos mute toggle --name Office` flips mute state and `sonos mute get` reflects it.
-  - Verified: Play URI (radio):
-    - `sonos play-uri --name Office --radio http://stream.radioparadise.com/mp3-192` starts playback (URI shows `x-rincon-mp3radio://...`).
-    - Note: Some public streams may not play (depends on codec/redirects/Sonos support).
-  - Verified: Watch:
-    - `sonos watch --name Office --duration 6s --format tsv` reports `volume_master` changes when volume is adjusted during the watch window.
-    - `sonos watch --name Office --duration 4s --format json` prints one JSON object per event line.
-  - Verified: Shell completions:
-    - `sonos completion zsh|bash|fish|powershell` prints completion scripts.
-  - Verified: Spotify Web API search errors clearly without credentials:
-    - `sonos search spotify "miles davis"` prints a “missing SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET” error.
-  - Verified: JSON output:
-    - `sonos --format json discover` prints a JSON array.
-    - `sonos --format json queue list --name Office` prints a JSON object with `items`.
-  - Verified: `sonos discover --timeout 10ms` now returns a clear error (non-zero exit) when no speakers are found; `--format json` still prints `[]`.
-  - Verified: Group party/dissolve:
-    - `sonos group party --to Bar` joins all rooms into the Bar group.
-    - `sonos group dissolve --name Bar` returns rooms to standalone coordinators.
-  - Verified: Enqueue does not start playback:
-    - `sonos stop --name Office` then `sonos enqueue --name Office spotify:track:...` keeps `State: STOPPED`.
-    - `sonos queue play --name Office 1` starts playback.
-  - Verified: Volume boundaries:
-    - `sonos volume set --name Office 0` and `sonos volume set --name Office 100` work and reflect in `sonos volume get`.
-    - `sonos group volume set --name Office 0|100` works on a temporary `Office+Pantry` group.
-  - Restored original state via `sonos --timeout 25s scene apply/delete __restore_continued_testing_2025_12_13_b`.

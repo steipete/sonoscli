@@ -5,7 +5,7 @@ description: Resume playback on a room, or search-and-play via Spotify.
 
 # `sonos play`
 
-Sends `AVTransport.Play` to the group coordinator. Has one subcommand for search-and-play through Sonos.
+Sends `AVTransport.Play` to the group coordinator. Use its subcommands to search Spotify or stream a YouTube video.
 
 ## Synopsis
 
@@ -31,7 +31,7 @@ sonos play youtube --name "Kitchen" "https://www.youtube.com/watch?v=-n_rdQIVahw
 
 - [`sonos play-url`](sonos-play-url.md) — stream YouTube, YouTube Music playlists, podcasts, radio, and other URLs through a Sonos-safe local proxy.
 - [`sonos play spotify`](sonos-play-spotify.md) — search Spotify via SMAPI and play the top result.
-- [`sonos play youtube`](sonos-play-youtube.md) — resolve a YouTube URL with `yt-dlp` and play the direct audio stream.
+- [`sonos play youtube`](sonos-play-youtube.md) — stream a single video through the local MP3 proxy with `yt-dlp` and `ffmpeg`.
 
 ## How it works
 

@@ -8,7 +8,7 @@ description: List Sonos Favorites and play one by index or title.
 Lists and plays Sonos Favorites — the `FV:2` container in `ContentDirectory`.
 
 ```
-sonos favorites list [--start N] [--limit N]
+sonos favorites list --name "<Room>" [--start N] [--limit N]
 sonos favorites open --name "<Room>" [<title>] [--index <n>] [--item <n>]
 ```
 
@@ -16,7 +16,7 @@ sonos favorites open --name "<Room>" [<title>] [--index <n>] [--item <n>]
 
 ```bash
 sonos favorites list
-sonos favorites list --limit 10
+sonos favorites list --name "Kitchen" --limit 10
 sonos favorites list --name "Kitchen" --format json | jq -r '.items[].item.title'
 ```
 

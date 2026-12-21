@@ -20,7 +20,6 @@ type SMAPITokenPair struct {
 }
 
 type SMAPITokenStore interface {
-	Has(serviceID, householdID string) bool
 	Load(serviceID, householdID string) (SMAPITokenPair, bool, error)
 	Save(serviceID, householdID string, pair SMAPITokenPair) error
 }
@@ -29,24 +28,12 @@ type FileSMAPITokenStore struct {
 	path string
 }
 
-func NewFileSMAPITokenStore(path string) (*FileSMAPITokenStore, error) {
-	if strings.TrimSpace(path) == "" {
-		return nil, errors.New("path is required")
-	}
-	return &FileSMAPITokenStore{path: path}, nil
-}
-
 func NewDefaultSMAPITokenStore() (*FileSMAPITokenStore, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return nil, err
 	}
 	return &FileSMAPITokenStore{path: filepath.Join(dir, "sonoscli", "smapi_tokens.json")}, nil
-}
-
-func (s *FileSMAPITokenStore) Has(serviceID, householdID string) bool {
-	_, ok, _ := s.Load(serviceID, householdID)
-	return ok
 }
 
 func (s *FileSMAPITokenStore) Load(serviceID, householdID string) (SMAPITokenPair, bool, error) {
@@ -84,11 +71,8 @@ func (s *FileSMAPITokenStore) Save(serviceID, householdID string, pair SMAPIToke
 		return err
 	}
 	key := smapiTokenKey(serviceID, householdID)
-	if ff.Tokens == nil {
-		ff.Tokens = map[string]SMAPITokenPair{}
-	}
 	ff.Tokens[key] = pair
-	return s.writeAll(ff)
+	return jsonfile.Write(s.path, ff)
 }
 
 type smapiTokenFileFormat struct {
@@ -111,10 +95,6 @@ func (s *FileSMAPITokenStore) readAll() (smapiTokenFileFormat, error) {
 		ff.Tokens = map[string]SMAPITokenPair{}
 	}
 	return ff, nil
-}
-
-func (s *FileSMAPITokenStore) writeAll(ff smapiTokenFileFormat) error {
-	return jsonfile.Write(s.path, ff)
 }
 
 func smapiTokenKey(serviceID, householdID string) string {

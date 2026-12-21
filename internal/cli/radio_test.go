@@ -107,7 +107,7 @@ func TestFavoritesOpenRadioFolder(t *testing.T) {
 			var result struct {
 				OK       bool
 				Action   string
-				Favorite sonos.FavoriteItem
+				Favorite sonos.ContentItem
 				Selected sonos.SMAPIItem
 				Folder   struct {
 					ID, Service string

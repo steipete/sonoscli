@@ -11,7 +11,7 @@ import (
 )
 
 type fakeQueueClient struct {
-	page         sonos.QueuePage
+	page         sonos.ContentPage
 	listCalls    int
 	clearCalls   int
 	removeCalls  int
@@ -20,7 +20,7 @@ type fakeQueueClient struct {
 	err          error
 }
 
-func (f *fakeQueueClient) ListQueue(ctx context.Context, start, count int) (sonos.QueuePage, error) {
+func (f *fakeQueueClient) ListQueue(ctx context.Context, start, count int) (sonos.ContentPage, error) {
 	f.listCalls++
 	return f.page, f.err
 }
@@ -63,8 +63,8 @@ func TestQueueListPrintsTable(t *testing.T) {
 	t.Cleanup(func() { newQueueClient = orig })
 
 	fc := &fakeQueueClient{
-		page: sonos.QueuePage{
-			Items: []sonos.QueueItem{
+		page: sonos.ContentPage{
+			Items: []sonos.ContentItem{
 				{Position: 1, Item: sonos.DIDLItem{Title: "Song 1", URI: "x://1"}},
 			},
 		},

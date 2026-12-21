@@ -4,51 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type spotifyEnqueuer interface {
-	EnqueueSpotify(ctx context.Context, input string, opts sonos.EnqueueOptions) (int, error)
-	CoordinatorIP() string
-}
-
-type realSpotifyEnqueuer struct{ c *sonos.Client }
-
-func (r realSpotifyEnqueuer) EnqueueSpotify(ctx context.Context, input string, opts sonos.EnqueueOptions) (int, error) {
-	return r.c.EnqueueSpotify(ctx, input, opts)
-}
-
-func (r realSpotifyEnqueuer) CoordinatorIP() string { return r.c.IP }
-
 type smapiSearcher interface {
 	Search(ctx context.Context, category, term string, index, count int) (sonos.SMAPISearchResult, error)
 }
 
-var newSpotifyEnqueuer = func(c *sonos.Client) spotifyEnqueuer {
-	return realSpotifyEnqueuer{c: c}
+var newSpotifyEnqueuer = func(ip string, timeout time.Duration) sonosEnqueuer {
+	return newSonosClient(ip, timeout)
 }
 
 var newSMAPISearcher = func(ctx context.Context, speaker *sonos.Client, serviceName string) (smapiSearcher, sonos.MusicServiceDescriptor, error) {
-	services, err := speaker.ListAvailableServices(ctx)
+	sm, err := connectSMAPI(ctx, speaker, serviceName)
 	if err != nil {
 		return nil, sonos.MusicServiceDescriptor{}, err
 	}
-	svc, err := findServiceByName(services, serviceName)
-	if err != nil {
-		return nil, sonos.MusicServiceDescriptor{}, err
-	}
-	store, err := newSMAPITokenStore()
-	if err != nil {
-		return nil, sonos.MusicServiceDescriptor{}, err
-	}
-	sm, err := sonos.NewSMAPIClient(ctx, speaker, svc, store)
-	if err != nil {
-		return nil, sonos.MusicServiceDescriptor{}, err
-	}
-	return sm, svc, nil
+	return sm, sm.Service, nil
 }
 
 func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
@@ -86,7 +63,7 @@ func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			speaker := target.speaker
-			enq := newSpotifyEnqueuer(newSonosClient(target.coordinatorIP, flags.Timeout))
+			enq := newSpotifyEnqueuer(target.coordinatorIP, flags.Timeout)
 
 			searcher, svc, err := newSMAPISearcher(ctx, speaker, serviceName)
 			if err != nil {
@@ -98,8 +75,7 @@ func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			items := append([]sonos.SMAPIItem{}, res.MediaMetadata...)
-			items = append(items, res.MediaCollection...)
+			items := slices.Concat(res.MediaMetadata, res.MediaCollection)
 			if len(items) == 0 {
 				return errors.New("no results")
 			}
@@ -133,7 +109,7 @@ func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
 						"auth": svc.Auth,
 					},
 					"speakerIP":      speaker.IP,
-					"coordinatorIP":  enq.CoordinatorIP(),
+					"coordinatorIP":  target.coordinatorIP,
 					"category":       category,
 					"query":          query,
 					"index":          index,
@@ -153,9 +129,6 @@ func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().IntVar(&index, "index", 0, "Result index to play (0-based)")
 	cmd.Flags().BoolVar(&enqueueOnly, "enqueue", false, "Only enqueue (do not start playback)")
 	cmd.Flags().StringVar(&titleOverride, "title", "", "Optional title override for the queued item")
-
-	// Keep the help output stable.
-	cmd.Flags().SortFlags = true
 
 	return cmd
 }

@@ -31,16 +31,24 @@ func isTSV(flags *rootFlags) bool  { return flags.Format == formatTSV }
 
 var tsvCell = strings.NewReplacer("\t", " ", "\r", " ", "\n", " ")
 
+func writeTSVRow(w io.Writer, cells ...string) error {
+	var row strings.Builder
+	for i, cell := range cells {
+		if i != 0 {
+			row.WriteByte('\t')
+		}
+		row.WriteString(tsvCell.Replace(cell))
+	}
+	row.WriteByte('\n')
+	_, err := io.WriteString(w, row.String())
+	return err
+}
+
 func writeTable(cmd *cobra.Command, flags *rootFlags, header []string, rows [][]string) error {
 	out := cmd.OutOrStdout()
 	if isTSV(flags) {
-		var cells []string
 		for _, row := range rows {
-			cells = cells[:0]
-			for _, cell := range row {
-				cells = append(cells, tsvCell.Replace(cell))
-			}
-			if _, err := io.WriteString(out, strings.Join(cells, "\t")+"\n"); err != nil {
+			if err := writeTSVRow(out, row...); err != nil {
 				return err
 			}
 		}

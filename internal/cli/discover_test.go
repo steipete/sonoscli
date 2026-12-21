@@ -150,3 +150,17 @@ func TestDiscoverNoDevicesJSONOutputsEmptyArray(t *testing.T) {
 		t.Fatalf("unexpected output: %q", out.String())
 	}
 }
+
+func TestRoomListingsKeepOneTSVRowPerRoom(t *testing.T) {
+	const room = "Den\tNorth\r\nWing"
+	orig := sonosDiscover
+	t.Cleanup(func() { sonosDiscover = orig })
+	sonosDiscover = func(context.Context, sonos.DiscoverOptions) ([]sonos.Device, error) {
+		return []sonos.Device{{Name: room, IP: "192.0.2.1", UDN: "room-1"}}, nil
+	}
+	member := sonos.Member{Name: room, IP: "192.0.2.1", IsVisible: true, IsCoordinator: true}
+	stubCLITopology(t, sonos.Topology{Groups: []sonos.Group{{ID: "g", Coordinator: member, Members: []sonos.Member{member}}}})
+	flags := &rootFlags{Format: formatTSV}
+	assertOutput(t, newDiscoverCmd(flags), "Den North  Wing\t192.0.2.1\troom-1\n", []string{}...)
+	assertOutput(t, newGroupCmd(flags), "g\tDen North  Wing\t192.0.2.1\tDen North  Wing\t192.0.2.1\tcoordinator\n", "status")
+}

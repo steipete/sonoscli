@@ -22,9 +22,6 @@ func (c Config) Normalize() Config {
 		DefaultTimeout: normalizeDuration(c.DefaultTimeout),
 		Format:         strings.ToLower(strings.TrimSpace(c.Format)),
 	}
-	if out.Format == "" {
-		out.Format = "plain"
-	}
 	if !isValidFormat(out.Format) {
 		out.Format = "plain"
 	}
@@ -44,7 +41,7 @@ func normalizeDuration(value string) string {
 }
 
 func isValidFormat(format string) bool {
-	switch strings.ToLower(strings.TrimSpace(format)) {
+	switch format {
 	case "plain", "json", "tsv":
 		return true
 	default:

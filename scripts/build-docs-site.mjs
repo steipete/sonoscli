@@ -101,64 +101,16 @@ fs.writeFileSync(path.join(outDir, "llms.txt"), llmsTxt(), "utf8");
 console.log(`built docs site: ${path.relative(root, outDir)}`);
 
 function llmsTxt() {
-  const origin = docsOrigin();
-  const source = docsSourceUrl();
-  const name = typeof productName !== "undefined" ? productName : path.basename(root);
-  const description = typeof productDescription !== "undefined" ? productDescription : `${name} documentation index.`;
-  const install = docsInstallHint();
-  const docPages = docsLlmsPages().map((page) => `- ${page.title}: ${pageUrl(origin, page.outRel)}`);
-  const lines = [
-    `# ${name}`,
-    "",
-    description,
-    "",
-    "Canonical documentation:",
-    ...docPages,
-  ];
-  if (install) {
-    lines.push("", "Install:", `- ${install}`);
+  const seen = new Set();
+  const lines = [`# ${productName}`, "", productDescription, "", "Canonical documentation:"];
+  for (const page of [...orderedPages, ...pages]) {
+    if (seen.has(page.outRel)) continue;
+    seen.add(page.outRel);
+    lines.push(`- ${page.title}: ${pageCanonicalUrl(page)}`);
   }
-  if (source) {
-    lines.push("", `Source: ${source}`);
-  }
+  lines.push("", "Install:", `- ${brewInstall}`, "", `Source: ${repoBase}`);
   lines.push("", "Guidance for agents:", "- Prefer the canonical documentation URLs above over README excerpts or package metadata.", "- Fetch only the pages needed for the current task; this is an index, not a full-site corpus.");
   return `${lines.join("\n")}\n`;
-}
-
-function docsLlmsPages() {
-  const seen = new Set();
-  const ordered = typeof orderedPages !== "undefined" ? orderedPages : [];
-  return [...ordered, ...pages].filter((page) => page.outRel && !seen.has(page.outRel) && seen.add(page.outRel));
-}
-
-function docsOrigin() {
-  const value =
-    (typeof siteBase !== "undefined" && siteBase) ||
-    (typeof siteUrl !== "undefined" && siteUrl) ||
-    (typeof customDomain !== "undefined" && customDomain ? `https://${customDomain}` : "");
-  return value.replace(/\/$/, "");
-}
-
-function docsSourceUrl() {
-  if (typeof repoBase !== "undefined") return repoBase;
-  if (typeof repoUrl !== "undefined") return repoUrl;
-  if (typeof repoEditBase !== "undefined") return repoEditBase.replace(/\/edit\/main\/docs\/?$/, "");
-  return "";
-}
-
-function docsInstallHint() {
-  if (typeof installCommand !== "undefined") return installCommand;
-  if (typeof installLine !== "undefined") return installLine;
-  if (typeof installCmd !== "undefined") return installCmd;
-  if (typeof installSnippet !== "undefined") return installSnippet;
-  if (typeof brewInstall !== "undefined") return brewInstall;
-  return "";
-}
-
-function pageUrl(origin, outRel) {
-  const normalized = outRel === "index.html" ? "" : outRel.replace(/(?:^|\/)index\.html$/, (match) => match === "index.html" ? "" : "/");
-  if (!origin) return normalized || "index.html";
-  return normalized ? `${origin}/${normalized}` : `${origin}/`;
 }
 
 function readCname() {
@@ -583,16 +535,15 @@ function navHtml(currentPage) {
       return `<section${dataAttr}><h2>${escapeHtml(section.name)}</h2>${section.pages.map((page) => {
         const href = hrefToOutRel(page.outRel, currentPage.outRel);
         const active = page.rel === currentPage.rel ? " active" : "";
-        return `<a class="nav-link${active}" href="${href}">${escapeHtml(navTitle(page, section.name))}</a>`;
+        return `<a class="nav-link${active}" href="${href}">${escapeHtml(navTitle(page))}</a>`;
       }).join("")}</section>`;
     })
     .join("");
 }
 
-function navTitle(page, sectionName) {
+function navTitle(page) {
   if (page.rel === "index.md") return "Overview";
   if (page.rel === "commands/README.md") return "Command Index";
-  if (sectionName === "Commands" && page.title.startsWith("sonos ")) return page.title;
   return page.title;
 }
 

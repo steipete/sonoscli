@@ -81,7 +81,9 @@ func newGroupStatusCmd(flags *rootFlags) *cobra.Command {
 						if m.IsCoordinator {
 							role = "coordinator"
 						}
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, coord.Name, coord.IP, m.Name, m.IP, role)
+						if err := writeTSVRow(cmd.OutOrStdout(), g.ID, coord.Name, coord.IP, m.Name, m.IP, role); err != nil {
+							return err
+						}
 					}
 				}
 				return nil
@@ -245,32 +247,10 @@ func newGroupSoloCmd(flags *rootFlags) *cobra.Command {
 			}
 			sort.SliceStable(others, func(i, j int) bool { return others[i].Name < others[j].Name })
 
-			var results []groupOpResult
-			var errs []error
-
-			for _, m := range others {
-				c := newGroupingClient(m.IP, flags.Timeout)
-				if err := c.LeaveGroup(cmd.Context()); err != nil {
-					errs = append(errs, fmt.Errorf("%s (%s): %w", m.Name, m.IP, err))
-					results = append(results, groupOpResult{Action: "leave", Target: m.Name, IP: m.IP, Error: err.Error()})
-					continue
-				}
-				results = append(results, groupOpResult{Action: "leave", Target: m.Name, IP: m.IP})
+			results, err := leaveRooms(cmd.Context(), flags.Timeout, append(others, target))
+			if err != nil {
+				return err
 			}
-
-			// Finally, ensure the target is standalone (idempotent).
-			c := newGroupingClient(target.IP, flags.Timeout)
-			if err := c.LeaveGroup(cmd.Context()); err != nil {
-				errs = append(errs, fmt.Errorf("%s (%s): %w", target.Name, target.IP, err))
-				results = append(results, groupOpResult{Action: "leave", Target: target.Name, IP: target.IP, Error: err.Error()})
-			} else {
-				results = append(results, groupOpResult{Action: "leave", Target: target.Name, IP: target.IP})
-			}
-
-			if len(errs) > 0 {
-				return errors.Join(errs...)
-			}
-
 			if isJSON(flags) {
 				return writeJSON(cmd, map[string]any{"target": target, "group": group, "results": results})
 			}
@@ -285,7 +265,6 @@ type groupOpResult struct {
 	Target  string `json:"target"`
 	IP      string `json:"ip"`
 	Skipped bool   `json:"skipped"`
-	Error   string `json:"error,omitempty"`
 }
 
 func newGroupPartyCmd(flags *rootFlags) *cobra.Command {
@@ -338,7 +317,6 @@ func newGroupPartyCmd(flags *rootFlags) *cobra.Command {
 					c := newGroupingClient(m.IP, flags.Timeout)
 					if err := c.JoinGroup(cmd.Context(), destGroup.Coordinator.UUID); err != nil {
 						errs = append(errs, fmt.Errorf("%s (%s): %w", m.Name, m.IP, err))
-						results = append(results, groupOpResult{Action: "join", Target: m.Name, IP: m.IP, Error: err.Error()})
 						continue
 					}
 					results = append(results, groupOpResult{Action: "join", Target: m.Name, IP: m.IP})
@@ -402,22 +380,10 @@ func newGroupDissolveCmd(flags *rootFlags) *cobra.Command {
 				return !members[i].IsCoordinator && members[j].IsCoordinator
 			})
 
-			var results []groupOpResult
-			var errs []error
-			for _, m := range members {
-				c := newGroupingClient(m.IP, flags.Timeout)
-				if err := c.LeaveGroup(cmd.Context()); err != nil {
-					errs = append(errs, fmt.Errorf("%s (%s): %w", m.Name, m.IP, err))
-					results = append(results, groupOpResult{Action: "leave", Target: m.Name, IP: m.IP, Error: err.Error()})
-					continue
-				}
-				results = append(results, groupOpResult{Action: "leave", Target: m.Name, IP: m.IP})
+			results, err := leaveRooms(cmd.Context(), flags.Timeout, members)
+			if err != nil {
+				return err
 			}
-
-			if len(errs) > 0 {
-				return errors.Join(errs...)
-			}
-
 			if isJSON(flags) {
 				return writeJSON(cmd, map[string]any{"group": group, "results": results})
 			}
@@ -426,4 +392,17 @@ func newGroupDissolveCmd(flags *rootFlags) *cobra.Command {
 		},
 	}
 	return cmd
+}
+
+func leaveRooms(ctx context.Context, timeout time.Duration, members []sonos.Member) ([]groupOpResult, error) {
+	var results []groupOpResult
+	var errs []error
+	for _, m := range members {
+		if err := newGroupingClient(m.IP, timeout).LeaveGroup(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("%s (%s): %w", m.Name, m.IP, err))
+			continue
+		}
+		results = append(results, groupOpResult{Action: "leave", Target: m.Name, IP: m.IP})
+	}
+	return results, errors.Join(errs...)
 }

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-21
+
+**Highlights:** Long playlists queue completely, and stopping `play-url` early no longer leaves a stream proxy running. Much of the code was rebuilt with fewer lines and the same behavior.
+
 ### Changed
 - `mute on` and `mute off` report the new state in JSON output, as `group mute` already does.
 - Interrupted commands exit with status 130 and print no error. `watch` still exits with 0.

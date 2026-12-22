@@ -132,7 +132,7 @@ func waitForExecutable(t *testing.T, path string) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for {
-		if err := exec.Command(path, "--warmup").Run(); err == nil { //nolint:gosec // test-owned helper script.
+		if err := exec.Command(path, "--warmup").Run(); err == nil {
 			return
 		}
 		if time.Now().After(deadline) {

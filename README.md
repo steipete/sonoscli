@@ -424,7 +424,7 @@ make build
 make lint
 ```
 
-`make lint` requires `golangci-lint`:
+`make fmt` and `make lint` require `golangci-lint`:
 
 ```bash
 brew install golangci-lint
@@ -434,7 +434,7 @@ go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 
 ### pnpm helper scripts
 
-This repo includes a minimal `package.json` so you can drive the workflow with `pnpm` (no Node dependencies required):
+`package.json` wraps the Makefile targets, so `pnpm` works too (no Node dependencies required):
 
 ```bash
 pnpm build
@@ -450,7 +450,7 @@ pnpm sonos -- group status
 pnpm sonos -- queue list --name "Kitchen"
 ```
 
-Run `make ci` for formatting, coverage, race tests, lint, and vet. CI also tests the Go 1.26 minimum.
+Run `make ci` for lint, formatting, vet, coverage, and race tests. CI also tests the Go 1.26 minimum.
 
 ## Global flags
 
@@ -509,9 +509,9 @@ This project was informed by the Sonos control ecosystem and the SoCo Python lib
 https://github.com/SoCo/SoCo
 ```
 
-## Design doc
+## How it works
 
-See [`docs/spec.md`](docs/spec.md).
+See [`docs/architecture.md`](docs/architecture.md).
 
 ## License
 

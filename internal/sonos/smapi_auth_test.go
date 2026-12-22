@@ -1,6 +1,7 @@
 package sonos
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,7 +17,7 @@ func TestSMAPIClient_BeginAndCompleteAuthentication_DeviceLink(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/smapi", func(w http.ResponseWriter, r *http.Request) {
 		action := strings.Trim(r.Header.Get("SOAPACTION"), `"`)
-		body, _ := ioReadAllLimit(r.Body, 1<<20)
+		body, _ := io.ReadAll(r.Body)
 		switch action {
 		case smapiSOAPAction + "getDeviceLinkCode":
 			if !checkSMAPIArgOrder(t, w, body, "householdId") {
@@ -137,7 +138,7 @@ func TestBeginAppLink(t *testing.T) {
 		if action != smapiSOAPAction+"getAppLink" {
 			t.Errorf("SOAPACTION: %q", action)
 		}
-		body, _ := ioReadAllLimit(r.Body, 1<<20)
+		body, _ := io.ReadAll(r.Body)
 		if !checkSMAPIArgOrder(t, w, body, "householdId", "hardware", "osVersion", "sonosAppName", "callbackPath") {
 			return
 		}
@@ -195,7 +196,7 @@ func TestBeginNativeAppLink(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/smapi", func(w http.ResponseWriter, r *http.Request) {
 		appLinkRequests++
-		body, _ := ioReadAllLimit(r.Body, 1<<20)
+		body, _ := io.ReadAll(r.Body)
 		if !checkSMAPIArgOrder(t, w, body, "householdId", "hardware", "osVersion", "sonosAppName", "callbackPath") {
 			return
 		}

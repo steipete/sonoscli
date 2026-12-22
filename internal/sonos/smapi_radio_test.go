@@ -30,7 +30,7 @@ func TestPlaySMAPIRadio(t *testing.T) {
 				action := strings.TrimSuffix(r.Header.Get("SOAPACTION"), `"`)
 				switch n := calls.Add(1); {
 				case n == 1 && strings.HasSuffix(action, "#SetAVTransportURI"):
-					body, err := ioReadAllLimit(r.Body, 1<<20)
+					body, err := io.ReadAll(r.Body)
 					if err != nil {
 						t.Error(err)
 						w.WriteHeader(http.StatusBadRequest)

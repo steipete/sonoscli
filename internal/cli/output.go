@@ -29,7 +29,9 @@ func normalizeFormat(format string) (string, error) {
 func (a *app) isJSON() bool { return a.flags.Format == formatJSON }
 func (a *app) isTSV() bool  { return a.flags.Format == formatTSV }
 
-var tsvCell = strings.NewReplacer("\t", " ", "\r", " ", "\n", " ")
+func tsvCell(s string) string {
+	return strings.NewReplacer("\t", " ", "\r", " ", "\n", " ").Replace(s)
+}
 
 func writeTSVRow(w io.Writer, cells ...string) error {
 	var row strings.Builder
@@ -37,7 +39,7 @@ func writeTSVRow(w io.Writer, cells ...string) error {
 		if i != 0 {
 			row.WriteByte('\t')
 		}
-		row.WriteString(tsvCell.Replace(cell))
+		row.WriteString(tsvCell(cell))
 	}
 	row.WriteByte('\n')
 	_, err := io.WriteString(w, row.String())

@@ -53,7 +53,18 @@ See [Discovery](discovery.md) for the SSDP details.
 - Parses response envelopes into Go structs per action.
 - Surfaces UPnP fault codes as Go errors.
 
-Only the actions actually needed by the CLI are wired up. Adding a new action is mostly schema plumbing.
+Only the actions the CLI needs are wired up:
+
+| Service | Used for |
+| --- | --- |
+| `ZoneGroupTopology` | Rooms, groups, and coordinators |
+| `AVTransport` | Playback, queue changes, and grouping |
+| `RenderingControl` | Volume and mute of one room |
+| `GroupRenderingControl` | Volume and mute of a whole group |
+| `ContentDirectory` | Queue and favorites listings |
+| `MusicServices`, `DeviceProperties`, `SystemProperties` | Service list and identifiers for SMAPI requests |
+
+Protocol details that Sonos does not document mostly come from [SoCo](https://github.com/SoCo/SoCo).
 
 ## Eventing
 

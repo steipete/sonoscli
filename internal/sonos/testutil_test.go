@@ -40,7 +40,7 @@ func speakerWithSOAP(t *testing.T, path, urn string, calls ...soapExchange) *Cli
 		if r.Method != http.MethodPost || r.URL.Path != path || r.Header.Get("SOAPACTION") != strconv.Quote(urn+"#"+want.action) {
 			t.Fatalf("unexpected request %s %s %v", r.Method, r.URL, r.Header)
 		}
-		body, err := ioReadAllLimit(r.Body, 1<<20)
+		body, err := io.ReadAll(r.Body)
 		action := `<u:` + want.action + ` xmlns:u="` + urn + `">` + want.args + `</u:` + want.action + `>`
 		if err != nil || !strings.Contains(string(body), action) {
 			t.Fatalf("want %s, got %s, error %v", action, body, err)
@@ -50,8 +50,3 @@ func speakerWithSOAP(t *testing.T, path, urn string, calls ...soapExchange) *Cli
 }
 
 const instanceArg = "<InstanceID>0</InstanceID>"
-
-func ioReadAllLimit(r io.ReadCloser, limit int64) ([]byte, error) {
-	defer func() { _ = r.Close() }()
-	return io.ReadAll(io.LimitReader(r, limit))
-}

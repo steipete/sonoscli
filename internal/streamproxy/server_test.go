@@ -603,7 +603,7 @@ func TestServeHealthAndShutdown(t *testing.T) {
 	healthURL := "http://127.0.0.1:" + port + HealthPath + "?" + HealthTokenQuery + "=token"
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		resp, err := http.Head(healthURL) //nolint:gosec // local test server URL.
+		resp, err := http.Head(healthURL)
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -651,7 +651,7 @@ func TestServeHandlesStreamOverHTTP(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	var body []byte
 	for {
-		resp, err := http.Get(streamURL) //nolint:gosec // local test server URL.
+		resp, err := http.Get(streamURL)
 		if err == nil && resp.StatusCode == http.StatusOK {
 			body, _ = io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
@@ -779,7 +779,7 @@ func TestServeHandlesMultipleTracks(t *testing.T) {
 		deadline := time.Now().Add(2 * time.Second)
 		var body []byte
 		for {
-			resp, err := http.Get(streamURL) //nolint:gosec // local test server URL.
+			resp, err := http.Get(streamURL)
 			if err == nil && resp.StatusCode == http.StatusOK {
 				body, _ = io.ReadAll(resp.Body)
 				_ = resp.Body.Close()
@@ -819,7 +819,7 @@ func TestShutdownWaitsForAllMultiTrackCompletions(t *testing.T) {
 			{Path: "/t2.mp3", Source: Source{URL: "https://example.com/b"}},
 		},
 	})
-	httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
+	httpSrv := &http.Server{}
 	done := make(chan struct{})
 	go func() {
 		srv.shutdownWhenIdle(context.Background(), httpSrv)
@@ -865,7 +865,7 @@ func TestShutdownReapsIncompleteMultiTrackAfterIdleGrace(t *testing.T) {
 	srv.lastActive = time.Now().Add(-srv.cfg.incompletePlaylistIdleTimeout() - time.Second)
 	srv.mu.Unlock()
 
-	httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
+	httpSrv := &http.Server{}
 	done := make(chan struct{})
 	go func() {
 		srv.shutdownWhenIdle(context.Background(), httpSrv)
@@ -931,7 +931,7 @@ func TestShutdownAfterCompletedSingleTrackGoesIdle(t *testing.T) {
 		srv := NewServer(ServerConfig{IdleTimeout: time.Millisecond})
 		srv.completed[DefaultPath] = true
 		srv.active = 1
-		httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
+		httpSrv := &http.Server{}
 		done := make(chan struct{})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -970,7 +970,7 @@ func TestShutdownWhenIdle(t *testing.T) {
 	t.Parallel()
 
 	srv := NewServer(ServerConfig{IdleTimeout: time.Millisecond})
-	httpSrv := &http.Server{} //nolint:gosec // test-only server, never listens.
+	httpSrv := &http.Server{}
 	done := make(chan struct{})
 	go func() {
 		srv.shutdownWhenIdle(context.Background(), httpSrv)
@@ -994,6 +994,15 @@ func TestWriteICYShortAndWriteError(t *testing.T) {
 	}
 	if written != 5 || buf.String() != "short" {
 		t.Fatalf("written=%d body=%q", written, buf.String())
+	}
+
+	// Metadata follows every full interval, also when the source ends right there.
+	buf.Reset()
+	audio := strings.Repeat("a", ICYMetaInterval)
+	meta := string(icyBlock("Title", "https://example.com"))
+	written, err = writeICY(&buf, strings.NewReader(audio+audio), "Title", "https://example.com")
+	if err != nil || written != 2*ICYMetaInterval || buf.String() != audio+meta+audio+meta {
+		t.Fatalf("written=%d err=%v length=%d", written, err, buf.Len())
 	}
 
 	written, err = writeICY(errWriter{}, strings.NewReader("short"), "Title", "https://example.com")
@@ -1027,7 +1036,7 @@ cat
 	}
 	deadline := time.Now().Add(time.Second)
 	for {
-		if err := exec.Command(path, "-version").Run(); err == nil { //nolint:gosec // test-owned helper script.
+		if err := exec.Command(path, "-version").Run(); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -1056,7 +1065,7 @@ EOF
 	}
 	deadline := time.Now().Add(time.Second)
 	for {
-		if err := exec.Command(path, "-version").Run(); err == nil { //nolint:gosec // test-owned helper script.
+		if err := exec.Command(path, "-version").Run(); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {

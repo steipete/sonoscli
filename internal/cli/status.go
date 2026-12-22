@@ -108,7 +108,7 @@ func (a *app) writeStatus(cmd *cobra.Command, out statusOutput) error {
 			continue
 		}
 		if a.isTSV() {
-			if _, err := fmt.Fprintf(w, "%s\t%s\n", field.key, tsvCell.Replace(field.value)); err != nil {
+			if _, err := fmt.Fprintf(w, "%s\t%s\n", field.key, tsvCell(field.value)); err != nil {
 				return err
 			}
 		} else if field.label != "" {

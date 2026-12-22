@@ -118,8 +118,8 @@ func (c *SMAPIClient) CompleteAuthentication(ctx context.Context, linkCode, link
 
 	var out struct {
 		Result struct {
-			AuthToken  string `xml:"authToken"`  //nolint:gosec // SMAPI token returned by Sonos and stored intentionally.
-			PrivateKey string `xml:"privateKey"` //nolint:gosec // SMAPI key returned by Sonos and stored intentionally.
+			AuthToken  string `xml:"authToken"`
+			PrivateKey string `xml:"privateKey"`
 		} `xml:"getDeviceAuthTokenResult"`
 	}
 	if err := c.smapiCallInto(ctx, "getDeviceAuthToken", []soapArg{

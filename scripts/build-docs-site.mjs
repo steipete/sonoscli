@@ -25,11 +25,10 @@ const sections = [
   ["Start", ["index.md", "install.md", "quickstart.md"]],
   ["Concepts", ["architecture.md", "discovery.md", "spotify-and-smapi.md", "scenes.md", "output-and-scripting.md"]],
   ["Commands", ["commands/README.md"]],
-  ["Reference", ["spec.md"]],
 ];
 
 const buildExcludes = [/^testing\.md$/];
-const proseSections = new Set(["Start", "Concepts", "Reference"]);
+const proseSections = new Set(["Start", "Concepts"]);
 
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });

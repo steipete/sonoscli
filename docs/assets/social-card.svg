@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="sonoscli: Sonos in your terminal">
+<rect width="1200" height="630" fill="#f6f5f1"/>
+<g transform="translate(60 48) scale(1.03125)"><rect width="64" height="64" rx="14" fill="#0b0b0c"/><rect x="14" y="32" width="6" height="14" rx="2" fill="#ff5b1f"/><rect x="24" y="22" width="6" height="24" rx="2" fill="#ffa653"/><rect x="34" y="28" width="6" height="18" rx="2" fill="#3ad5b6"/><rect x="44" y="18" width="6" height="28" rx="2" fill="#5294ff"/></g>
+<text x="144" y="95" font-family="'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="40" font-weight="700" letter-spacing="-.9" fill="#0b0b0c">sonoscli</text>
+<text x="1140" y="94" text-anchor="end" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="24" fill="#6b7280">sonoscli.sh</text>
+<text x="58" y="190" font-family="'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="-2.4" fill="#0b0b0c">Sonos in your terminal.</text>
+<g transform="translate(57 224)">
+<rect x="3.0" y="0" width="356.0" height="170" rx="12" fill="#ffe9dc"/>
+<path d="M3.0 136H359.0V158q0 12-12 12H15.0q-12 0-12-12Z" fill="#f0cbb4"/>
+<text x="181.0" y="159" text-anchor="middle" font-family="'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#0b0b0c">Office</text>
+<path d="M20.0 98h64v6h-6v32h-6v-32h-40v32h-6v-32h-6Z" fill="#0b0b0c" opacity=".32"/><path d="M36.0 98v-22l14-12" stroke="#0b0b0c" stroke-width="4" fill="none" opacity=".32"/><path d="M42.0 66l14-14l9 17Z" fill="#0b0b0c" opacity=".32"/>
+<rect x="231.16000000000003" y="90" width="30" height="46" rx="7" fill="#0b0b0c"/><circle cx="246.16000000000003" cy="119" r="8.5" fill="none" stroke="#ff5b1f" stroke-width="3"/><circle cx="246.16000000000003" cy="101" r="4" fill="#ff5b1f"/><path d="M265.2 100.0A25 25 0 0 1 265.2 124.0M227.2 100.0A25 25 0 0 0 227.2 124.0" fill="none" stroke="#ff5b1f" stroke-width="3" stroke-linecap="round" opacity="1.00"/><path d="M273.5 94.7A36 36 0 0 1 273.5 129.3M218.8 94.7A36 36 0 0 0 218.8 129.3" fill="none" stroke="#ff5b1f" stroke-width="3" stroke-linecap="round" opacity="0.72"/><path d="M281.9 89.4A47 47 0 0 1 281.9 134.6M210.4 89.4A47 47 0 0 0 210.4 134.6" fill="none" stroke="#ff5b1f" stroke-width="3" stroke-linecap="round" opacity="0.44"/>
+<g transform="translate(181.0 34) scale(0.82)" fill="#ff5b1f"><ellipse cx="0" cy="0" rx="6.5" ry="5" transform="rotate(-18)"/><rect x="4.4" y="-28" width="2.6" height="28"/><path d="M7-28q3 8 11 11q-4-1-11-3Z"/></g>
+<g transform="translate(224.44 50) scale(0.6)" fill="#ffa653"><ellipse cx="0" cy="0" rx="6.5" ry="5" transform="rotate(-18)"/><rect x="4.4" y="-28" width="2.6" height="28"/><path d="M7-28q3 8 11 11q-4-1-11-3Z"/></g>
+<rect x="365.0" y="0" width="356.0" height="170" rx="12" fill="#fff1de"/>
+<path d="M365.0 136H721.0V158q0 12-12 12H377.0q-12 0-12-12Z" fill="#f0cbb4"/>
+<text x="543.0" y="159" text-anchor="middle" font-family="'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#0b0b0c">Den</text>
+<path d="M384.0 136v-36q0-9 9-9t9 9v8h34v-8q0-9 9-9t9 9v36Z" fill="#0b0b0c" opacity=".32"/><path d="M396.0 90q0-30 23-30t23 30v16h-46Z" fill="#0b0b0c" opacity=".22"/>
+<rect x="614.88" y="90" width="30" height="46" rx="7" fill="#0b0b0c"/><circle cx="629.88" cy="119" r="8.5" fill="none" stroke="#ff5b1f" stroke-width="3"/><circle cx="629.88" cy="101" r="4" fill="#ff5b1f"/><path d="M648.9 100.0A25 25 0 0 1 648.9 124.0M610.9 100.0A25 25 0 0 0 610.9 124.0" fill="none" stroke="#ff5b1f" stroke-width="3" stroke-linecap="round" opacity="1.00"/><path d="M657.2 94.7A36 36 0 0 1 657.2 129.3M602.5 94.7A36 36 0 0 0 602.5 129.3" fill="none" stroke="#ff5b1f" stroke-width="3" stroke-linecap="round" opacity="0.72"/><path d="M665.6 89.4A47 47 0 0 1 665.6 134.6M594.2 89.4A47 47 0 0 0 594.2 134.6" fill="none" stroke="#ff5b1f" stroke-width="3" stroke-linecap="round" opacity="0.44"/>
+<g transform="translate(543.0 34) scale(0.82)" fill="#ff5b1f"><ellipse cx="0" cy="0" rx="6.5" ry="5" transform="rotate(-18)"/><rect x="4.4" y="-28" width="2.6" height="28"/><path d="M7-28q3 8 11 11q-4-1-11-3Z"/></g>
+<g transform="translate(586.44 50) scale(0.6)" fill="#ffa653"><ellipse cx="0" cy="0" rx="6.5" ry="5" transform="rotate(-18)"/><rect x="4.4" y="-28" width="2.6" height="28"/><path d="M7-28q3 8 11 11q-4-1-11-3Z"/></g>
+<rect x="727.0" y="0" width="356.0" height="170" rx="12" fill="#ffe3d3"/>
+<path d="M727.0 136H1083.0V158q0 12-12 12H739.0q-12 0-12-12Z" fill="#f0cbb4"/>
+<text x="905.0" y="159" text-anchor="middle" font-family="'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#0b0b0c">Kitchen</text>
+<path d="M744.0 88h66v48h-66Z" fill="#0b0b0c" opacity=".32"/><path d="M760.0 64h34v18q0 6-6 6h-22q-6 0-6-6ZM754.0 62h46v-5h-46Z" fill="#0b0b0c" opacity=".5"/>
+<rect x="976.88" y="90" width="30" height="46" rx="7" fill="#0b0b0c"/><circle cx="991.88" cy="119" r="8.5" fill="none" stroke="#ff5b1f" stroke-width="3"/><circle cx="991.88" cy="101" r="4" fill="#ff5b1f"/><path d="M1010.9 100.0A25 25 0 0 1 1010.9 124.0M972.9 100.0A25 25 0 0 0 972.9 124.0" fill="none" stroke="#ff5b1f" stroke-width="3" stroke-linecap="round" opacity="1.00"/><path d="M1019.2 94.7A36 36 0 0 1 1019.2 129.3M964.5 94.7A36 36 0 0 0 964.5 129.3" fill="none" stroke="#ff5b1f" stroke-width="3" stroke-linecap="round" opacity="0.72"/><path d="M1027.6 89.4A47 47 0 0 1 1027.6 134.6M956.2 89.4A47 47 0 0 0 956.2 134.6" fill="none" stroke="#ff5b1f" stroke-width="3" stroke-linecap="round" opacity="0.44"/>
+<g transform="translate(905.0 34) scale(0.82)" fill="#ff5b1f"><ellipse cx="0" cy="0" rx="6.5" ry="5" transform="rotate(-18)"/><rect x="4.4" y="-28" width="2.6" height="28"/><path d="M7-28q3 8 11 11q-4-1-11-3Z"/></g>
+<g transform="translate(948.44 50) scale(0.6)" fill="#ffa653"><ellipse cx="0" cy="0" rx="6.5" ry="5" transform="rotate(-18)"/><rect x="4.4" y="-28" width="2.6" height="28"/><path d="M7-28q3 8 11 11q-4-1-11-3Z"/></g>
+</g>
+<rect x="60" y="408" width="1080" height="178" rx="14" fill="#0b0b0c" stroke="#0b0b0c"/>
+<text x="84" y="440.4" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="20" fill="#f3f0ea" xml:space="preserve"><tspan fill="#8a8478">$ </tspan><tspan fill="#ff7a47" font-weight="700">sonos</tspan> group party --to Kitchen</text>
+<text x="84" y="465.9" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="20" fill="#f3f0ea" xml:space="preserve"><tspan fill="#8a8478">$ </tspan><tspan fill="#ff7a47" font-weight="700">sonos</tspan> group status</text>
+<text x="84" y="491.4" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="20" fill="#f3f0ea" xml:space="preserve">Group:  Kitchen  <tspan fill="#8a8478">(192.0.2.3)</tspan></text>
+<text x="84" y="517.0" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="20" fill="#f3f0ea" xml:space="preserve">        Den      <tspan fill="#8a8478">(192.0.2.2)</tspan></text>
+<text x="84" y="542.5" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="20" fill="#f3f0ea" xml:space="preserve">  <tspan fill="#ffa653">*</tspan>     Kitchen  <tspan fill="#8a8478">(192.0.2.3)</tspan></text>
+<text x="84" y="568.0" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="20" fill="#f3f0ea" xml:space="preserve">        Office   <tspan fill="#8a8478">(192.0.2.1)</tspan></text>
+</svg>

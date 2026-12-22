@@ -93,6 +93,7 @@ for (const page of pages) {
 }
 
 fs.writeFileSync(path.join(outDir, "favicon.svg"), faviconSvg(), "utf8");
+fs.copyFileSync(path.join(docsDir, "assets", "social-card.png"), path.join(outDir, "social-card.png"));
 fs.writeFileSync(path.join(outDir, ".nojekyll"), "", "utf8");
 if (cname) fs.writeFileSync(path.join(outDir, "CNAME"), cname, "utf8");
 validateLinks(outDir);
@@ -399,12 +400,12 @@ function homeHero(page) {
     : "quickstart.html";
   const services = ["Discovery", "Playback", "Grouping", "Queue", "Favorites", "Scenes", "Spotify", "SMAPI", "Live events", "JSON / TSV"];
   const features = [
-    { title: "Reliable discovery", body: "SSDP + ZoneGroupTopology + subnet-scan fallback. Names match the Sonos app." },
-    { title: "Coordinator-aware", body: "Targets any room; transport commands automatically go to the group coordinator." },
-    { title: "Spotify, no creds", body: "Open Spotify URIs and search via SMAPI using the service you already linked in Sonos." },
-    { title: "Scenes & grouping", body: "Snapshot grouping plus per-room volume / mute, then re-apply later." },
-    { title: "Live events", body: "Subscribe to AVTransport + RenderingControl and stream changes as they arrive." },
-    { title: "Scriptable", body: "plain | json | tsv output, predictable exit codes, and a --debug SOAP trace." },
+    { title: "Reliable discovery", body: "Finds every room, even when the usual network discovery fails. Names match the Sonos app." },
+    { title: "Knows your groups", body: "Name any room in a group. Playback commands go to the speaker that leads it." },
+    { title: "Spotify without a login", body: "Play Spotify links and search with the account you already linked in the Sonos app." },
+    { title: "Scenes & grouping", body: "Save groups, volume and mute for every room, and bring them back later." },
+    { title: "Live events", body: "Watch tracks, playback and volume change as it happens." },
+    { title: "Scriptable", body: "Output as text, JSON or TSV, predictable exit codes and a debug log." },
   ];
   return `<header class="home-hero">
         <p class="eyebrow">Sonos · One CLI</p>
@@ -422,6 +423,12 @@ function homeHero(page) {
           ${services.map((s) => `<span>${escapeHtml(s)}</span>`).join("")}
         </div>
         <p class="muted"><a href="${installRel}">Other install options →</a></p>
+        <pre class="home-demo" aria-label="Example with an invented household"><code><span class="prompt">$</span> <b>sonos</b> group party --to Kitchen
+<span class="prompt">$</span> <b>sonos</b> group status
+Group:  Kitchen  <i>(192.0.2.3)</i>
+        Den      <i>(192.0.2.2)</i>
+  *     Kitchen  <i>(192.0.2.3)</i>
+        Office   <i>(192.0.2.1)</i></code></pre>
         <div class="home-features">
           ${features.map((f) => `<div class="home-feature"><div class="icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><h3>${escapeHtml(f.title)}</h3><p>${escapeHtml(f.body)}</p></div>`).join("")}
         </div>
@@ -460,7 +467,11 @@ function layout({ page, html, toc, prev, next, sectionName }) {
     ["meta", "property", "og:title", "content", titleSuffix],
     ["meta", "property", "og:description", "content", description],
     ["meta", "property", "og:url", "content", canonicalUrl],
-    ["meta", "name", "twitter:card", "content", "summary"],
+    ["meta", "property", "og:image", "content", `${siteBase}/social-card.png`],
+    ["meta", "property", "og:image:width", "content", "1200"],
+    ["meta", "property", "og:image:height", "content", "630"],
+    ["meta", "property", "og:image:alt", "content", "sonoscli: Sonos in your terminal"],
+    ["meta", "name", "twitter:card", "content", "summary_large_image"],
     ["meta", "name", "twitter:title", "content", titleSuffix],
     ["meta", "name", "twitter:description", "content", description],
   ].map(tagHtml).join("\n  ");

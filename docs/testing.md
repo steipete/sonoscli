@@ -17,7 +17,7 @@ Goals:
 
 Run `make ci` from the repo root. It runs the same checks as `.github/workflows/ci.yml`:
 
-- `make lint` runs `golangci-lint`, which also checks formatting. `make fmt` fixes it.
+- `make lint` runs `golangci-lint` and checks formatting. `make fmt` fixes the formatting.
 - `make vet` vets the Windows build.
 - `make coverage` runs the tests and requires `80%` statement coverage in total and `85%` in the stream proxy package.
 - `make race` runs the tests with the race detector.

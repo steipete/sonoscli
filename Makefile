@@ -3,8 +3,9 @@
 fmt:
 	golangci-lint fmt
 
-# Also checks formatting.
+# run skips files for other platforms, so check their formatting separately.
 lint:
+	golangci-lint fmt --diff
 	golangci-lint run
 
 # lint already vets this platform; the stream daemon has separate Windows code.

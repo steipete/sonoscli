@@ -21,6 +21,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - uses: golangci/golangci-lint-action@v10.0.0
+        with:
+          version: v2.16.0
+          install-only: true
+
+      - name: Lint and format check
+        run: make lint
+
       - name: Vet for Windows
         run: make vet
 
@@ -29,11 +37,6 @@ jobs:
 
       - name: Race tests
         run: make race
-
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v10.0.0
-        with:
-          version: v2.16.0
 
   minimum-go:
     runs-on: ubuntu-latest

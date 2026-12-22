@@ -5,6 +5,15 @@ import (
 	"testing"
 )
 
+func TestExplicitIPWorksWithoutTopology(t *testing.T) {
+	t.Parallel()
+	h := newHousehold(t)
+	h.discoverTopology = noDiscovery(t)
+	h.reject("GetZoneGroupState")
+	h.must(t, "play", "--ip", h.den.ip)
+	h.expect(t, "Den GetZoneGroupState", "Den Play")
+}
+
 func TestTransport(t *testing.T) {
 	t.Parallel()
 	for action, request := range map[string]string{"play": "Play", "pause": "Pause", "stop": "Stop", "next": "Next", "prev": "Previous"} {

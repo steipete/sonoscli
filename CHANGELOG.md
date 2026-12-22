@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-22
+
+**Highlights:** `scene apply <name> --only ""` applied the scene to every saved room, and an empty `--ip` sent changes to the default room. Both commands now stop before contacting any speaker.
+
 ### Fixed
 - Reject blank room and source selectors before contacting speakers, so an empty `--only` cannot apply a whole scene and an empty `--ip` cannot change the default room.
 - Reject blank service, search and file selectors and preserve the saved default room when `config set defaultRoom` receives a blank value.

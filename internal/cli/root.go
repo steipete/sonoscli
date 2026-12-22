@@ -118,6 +118,9 @@ func (a *app) root() (*cobra.Command, error) {
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		// Leave parse errors to Cobra, but report command errors only after checking for interruption.
 		rootCmd.SilenceErrors = true
+		if err := validateScope(cmd); err != nil {
+			return err
+		}
 		if flags.Debug {
 			enableDebugLoggingTo(cmd.ErrOrStderr())
 		}
@@ -160,6 +163,29 @@ func (a *app) root() (*cobra.Command, error) {
 	)
 
 	return rootCmd, nil
+}
+
+// Check only explicit options. Omission can select a default room or the entire scene.
+func validateScope(cmd *cobra.Command) error {
+	for _, name := range []string{
+		"ip", "name", "from", "to", "only", "service", "category", "id", "type", "market",
+		"link-device-id", "config", "yt-dlp", "ffmpeg", "resolver", "media-format", "client-id",
+	} {
+		flag := cmd.Flags().Lookup(name)
+		if flag == nil || !flag.Changed {
+			continue
+		}
+		raw := flag.Value.String()
+		if name == "market" && raw == "" {
+			continue
+		} // An empty market explicitly selects the global catalog.
+		value := strings.TrimSpace(raw)
+		option, _, _ := strings.Cut(value, "=")
+		if value == "" || value == "--" || value == "-h" || (strings.HasPrefix(option, "--") && cmd.Flags().Lookup(option[2:]) != nil) {
+			return fmt.Errorf("--%s requires a value", name)
+		}
+	}
+	return nil
 }
 
 func (a *app) target() string {

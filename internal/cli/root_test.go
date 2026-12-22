@@ -112,3 +112,43 @@ func TestCommandErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitScopeIsRequired(t *testing.T) {
+	t.Parallel()
+	h := newHousehold(t)
+	h.must(t, "config", "set", "defaultRoom", "Office")
+	h.must(t, "scene", "save", "Evening")
+	for _, command := range []string{
+		"status --ip", "volume set 20 --ip", "status --ip 192.0.2.1 --name", "play --ip 192.0.2.1 --name",
+		"scene apply Evening --only", "linein --from", "group join --to", "group party --to",
+		"smapi search test --category", "smapi categories --service", "smapi browse --id", "smapi browse --service",
+		"play spotify test --service", "play spotify test --category", "search spotify test --type",
+		"play-url test --yt-dlp", "play-url test --ffmpeg", "play-url test --media-format", "play-url test --resolver",
+		"play youtube test --yt-dlp", "play youtube test --ffmpeg", "play youtube test --media-format",
+		"search spotify test --client-id", "auth smapi begin --service", "auth smapi complete --code test --link-device-id", "stream-daemon serve --config",
+	} {
+		args := strings.Fields(command)
+		flag := args[len(args)-1]
+		for _, value := range [][]string{{""}, {" \t"}, nil, {"--debug"}} {
+			h.requests = nil
+			_, err := h.run(t, append(args, value...)...)
+			if err == nil || !strings.Contains(err.Error(), flag) || len(h.requests) > 0 {
+				t.Errorf("%s %q: want %s error before speaker access, got %v, calls %v", command, value, flag, err, h.requests)
+			}
+		}
+	}
+}
+
+func TestBlankDefaultRoomKeepsSelection(t *testing.T) {
+	t.Parallel()
+	h := newHousehold(t)
+	h.must(t, "config", "set", "defaultRoom", "Kitchen")
+	for _, key := range []string{"defaultRoom", "default_room"} {
+		for _, v := range []string{"", " \t"} {
+			h.fails(t, key, "config", "set", key, v)
+		}
+	}
+	if got := h.must(t, "config", "get", "defaultRoom"); !strings.Contains(got, "Kitchen") {
+		t.Fatal(got)
+	}
+}

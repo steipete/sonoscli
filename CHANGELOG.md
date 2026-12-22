@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- Reject blank room and source selectors before contacting speakers, so an empty `--only` cannot apply a whole scene and an empty `--ip` cannot change the default room.
+- Reject blank service, search and file selectors and preserve the saved default room when `config set defaultRoom` receives a blank value.
+
 ## [0.4.3] - 2026-12-21
 
 **Highlights:** Long playlists queue completely, and stopping `play-url` early no longer leaves a stream proxy running. Much of the code was rebuilt with fewer lines and the same behavior.

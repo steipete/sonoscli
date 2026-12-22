@@ -65,14 +65,12 @@ func (c *fakeSSDPConn) Close() error {
 	return nil
 }
 
-func fakeSSDPSocket(t *testing.T, conn *fakeSSDPConn) {
-	t.Helper()
-	old := ssdpListenUDP
-	t.Cleanup(func() { ssdpListenUDP = old })
-	ssdpListenUDP = func(string, *net.UDPAddr) (ssdpUDPConn, error) { return conn, nil }
+func (c *fakeSSDPConn) search(ctx context.Context, report func(ssdpResult)) error {
+	return ssdpDiscover(ctx, report, func() (ssdpUDPConn, error) { return c, nil })
 }
 
 func TestSSDPRetriesInitialSendFailureAndStreamsReplies(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		conn := &fakeSSDPConn{
@@ -87,11 +85,11 @@ func TestSSDPRetriesInitialSendFailureAndStreamsReplies(t *testing.T) {
 				[]byte("HTTP/1.1 200 OK\r\nLOCATION: http://192.0.2.10:1400/xml/device_description.xml\r\n\r\n"),
 			},
 		}
-		fakeSSDPSocket(t, conn)
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 		defer cancel()
 		var reportedAt time.Duration
-		if err := ssdpDiscover(ctx, func(r ssdpResult) {
+		if err := conn.search(ctx, func(r ssdpResult) {
 			reportedAt = time.Since(start)
 			if !strings.Contains(r.Location, "192.0.2.10") {
 				t.Errorf("unexpected response: %+v", r)
@@ -107,11 +105,12 @@ func TestSSDPRetriesInitialSendFailureAndStreamsReplies(t *testing.T) {
 }
 
 func TestSSDPCancellationClosesBlockedSocket(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		fakeSSDPSocket(t, &fakeSSDPConn{closed: make(chan struct{})})
-		ctx, cancel := context.WithCancel(context.Background())
+		conn := &fakeSSDPConn{closed: make(chan struct{})}
+		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
-		go func() { done <- ssdpDiscover(ctx, func(ssdpResult) {}) }()
+		go func() { done <- conn.search(ctx, func(ssdpResult) {}) }()
 		synctest.Wait()
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {

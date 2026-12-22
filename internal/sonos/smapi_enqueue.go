@@ -1,12 +1,12 @@
 package sonos
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -22,14 +22,7 @@ func (c *Client) EnqueueSMAPIItem(ctx context.Context, svc MusicServiceDescripto
 
 	desiredPos := max(opts.Position, 0)
 
-	title := strings.TrimSpace(opts.Title)
-	if title == "" {
-		title = strings.TrimSpace(item.Title)
-	}
-	if title == "" {
-		title = itemID
-	}
-
+	title := cmp.Or(strings.TrimSpace(opts.Title), strings.TrimSpace(item.Title), itemID)
 	didlItemID := smapiDIDLItemID(itemID)
 	enqueuedURI := smapiEnqueuedURI(didlItemID, item.ItemType, serviceID)
 	meta := buildSMAPIDIDL(didlItemID, enqueuedURI, smapiServiceDesc(svc))
@@ -39,12 +32,7 @@ func (c *Client) EnqueueSMAPIItem(ctx context.Context, svc MusicServiceDescripto
 	if err != nil {
 		return 0, err
 	}
-	if opts.PlayNow {
-		if err := c.startEnqueuedPlayback(ctx, first); err != nil {
-			return first, err
-		}
-	}
-	return first, nil
+	return c.finishEnqueue(ctx, first, opts.PlayNow)
 }
 
 func escapeSMAPIItemID(itemID string) string {
@@ -66,15 +54,8 @@ func smapiEnqueuedURI(didlItemID, itemType, serviceID string) string {
 }
 
 func smapiServiceDesc(svc MusicServiceDescriptor) string {
-	serviceType := strings.TrimSpace(svc.ServiceType)
-	if serviceType == "" {
-		if n, err := strconv.Atoi(strings.TrimSpace(svc.ID)); err == nil {
-			serviceType = strconv.Itoa(n*256 + 7)
-		}
-	}
-	if serviceType == "" {
-		serviceType = strings.TrimSpace(svc.ID)
-	}
+	id := strings.TrimSpace(svc.ID)
+	serviceType := cmp.Or(strings.TrimSpace(svc.ServiceType), serviceTypeForID(id), id)
 	if svc.Auth == MusicServiceAuthDeviceLink {
 		return fmt.Sprintf("SA_RINCON%s_X_#Svc%s-0-Token", serviceType, serviceType)
 	}
@@ -82,10 +63,6 @@ func smapiServiceDesc(svc MusicServiceDescriptor) string {
 }
 
 func buildSMAPIDIDL(itemID, enqueuedURI, desc string) string {
-	return fmt.Sprintf(
-		`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="%s" parentID="DUMMY" restricted="true"><dc:title>DUMMY</dc:title><res protocolInfo="DUMMY">%s</res><upnp:class>object.item</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">%s</desc></item></DIDL-Lite>`,
-		xmlEscapeText(itemID),
-		xmlEscapeText(enqueuedURI),
-		xmlEscapeText(desc),
-	)
+	content := `<res protocolInfo="DUMMY">` + xmlEscapeText(enqueuedURI) + `</res><upnp:class>object.item</upnp:class>`
+	return buildDIDL(itemID, "DUMMY", "DUMMY", content, desc)
 }

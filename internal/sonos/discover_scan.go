@@ -2,7 +2,6 @@ package sonos
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -11,18 +10,19 @@ import (
 	"time"
 )
 
-var (
-	localIPv4SubnetsFunc = localIPv4Subnets
-	isPortOpenFunc       = isPortOpen
-	netInterfacesFunc    = net.Interfaces
-	ifaceAddrsFunc       = func(iface net.Interface) ([]net.Addr, error) { return iface.Addrs() }
-)
+func probeSpeaker(ctx context.Context, client *Client, ip string) bool {
+	if !isPortOpen(ctx, ip, 1400, 250*time.Millisecond) {
+		return false
+	}
+	_, err := client.fetchDeviceDescription(ctx, "http://"+ip+":1400/xml/device_description.xml")
+	return err == nil
+}
 
-func scanAnySpeakerIP(ctx context.Context) (string, error) {
+func (d discoverer) scanAnySpeakerIP(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	subnets, err := localIPv4SubnetsFunc()
+	subnets, err := d.subnets()
 	if err != nil {
 		return "", err
 	}
@@ -33,35 +33,44 @@ func scanAnySpeakerIP(ctx context.Context) (string, error) {
 
 	scanCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	httpClient := defaultHTTPClient(2 * time.Second)
+	client := NewClient("", 2*time.Second)
 	candidates := make(chan string)
-	found := make(chan string, 1)
+	var found string
+	var first sync.Once
 	var wg sync.WaitGroup
-	for range 128 {
-		wg.Go(func() {
-			for ip := range candidates {
-				if scanCtx.Err() != nil {
-					return
-				}
-				if !isPortOpenFunc(scanCtx, ip, 1400, 250*time.Millisecond) {
-					continue
-				}
-				location := fmt.Sprintf("http://%s:1400/xml/device_description.xml", ip)
-				if _, _, _, err := fetchDeviceDescriptionFunc(scanCtx, httpClient, location); err != nil {
-					continue
-				}
-				select {
-				case found <- ip:
-					stop()
-				default:
-				}
+	worker := func() {
+		for ip := range candidates {
+			if scanCtx.Err() != nil {
 				return
 			}
-		})
+			if !d.probe(scanCtx, client, ip) {
+				continue
+			}
+			first.Do(func() {
+				found = ip
+				stop()
+			})
+			return
+		}
 	}
+	for range 128 {
+		wg.Go(worker)
+	}
+	sendCandidates(scanCtx, subnets, candidates)
+	close(candidates)
+	wg.Wait()
 
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if found == "" {
+		return "", errNoSubnetSpeaker
+	}
+	return found, nil
+}
+
+func sendCandidates(ctx context.Context, subnets []netip.Prefix, candidates chan<- string) {
 	seen := map[netip.Addr]bool{}
-Scan:
 	for _, subnet := range subnets {
 		for ip := subnet.Addr().Next(); subnet.Contains(ip.Next()); ip = ip.Next() {
 			if seen[ip] {
@@ -70,36 +79,28 @@ Scan:
 			seen[ip] = true
 			select {
 			case candidates <- ip.String():
-			case <-scanCtx.Done():
-				break Scan
+			case <-ctx.Done():
+				return
 			}
 		}
-	}
-	close(candidates)
-	wg.Wait()
-
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	select {
-	case ip := <-found:
-		return ip, nil
-	default:
-		return "", errNoSubnetSpeaker
 	}
 }
 
 func localIPv4Subnets() ([]netip.Prefix, error) {
-	ifaces, err := netInterfacesFunc()
+	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil, err
 	}
+	return eligibleSubnets(ifaces, (*net.Interface).Addrs), nil
+}
+
+func eligibleSubnets(ifaces []net.Interface, addrsFor func(*net.Interface) ([]net.Addr, error)) []netip.Prefix {
 	var local, linkLocal []netip.Prefix
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
 			continue
 		}
-		addrs, err := ifaceAddrsFunc(iface)
+		addrs, err := addrsFor(&iface)
 		if err != nil {
 			continue
 		}
@@ -123,9 +124,9 @@ func localIPv4Subnets() ([]netip.Prefix, error) {
 		}
 	}
 	if len(local) > 0 {
-		return local, nil
+		return local
 	}
-	return linkLocal, nil
+	return linkLocal
 }
 
 func isPortOpen(ctx context.Context, ip string, port int, timeout time.Duration) bool {

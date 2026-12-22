@@ -3,6 +3,7 @@ package sonos
 import "testing"
 
 func TestParseSSDPResponse(t *testing.T) {
+	t.Parallel()
 	resp := "HTTP/1.1 200 OK\r\n" +
 		"CACHE-CONTROL: max-age = 1800\r\n" +
 		"EXT:\r\n" +

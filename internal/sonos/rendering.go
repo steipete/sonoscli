@@ -9,10 +9,9 @@ import (
 )
 
 func (c *Client) GetVolume(ctx context.Context) (int, error) {
-	resp, err := c.soapCall(ctx, controlRenderingControl, urnRenderingControl, "GetVolume", map[string]string{
-		"InstanceID": "0",
-		"Channel":    "Master",
-	})
+	resp, err := c.soapCall(ctx, controlRenderingControl, urnRenderingControl, "GetVolume",
+		soapArg{"InstanceID", "0"},
+		soapArg{"Channel", "Master"})
 	if err != nil {
 		return 0, err
 	}
@@ -24,25 +23,17 @@ func (c *Client) GetVolume(ctx context.Context) (int, error) {
 }
 
 func (c *Client) SetVolume(ctx context.Context, volume int) error {
-	if volume < 0 {
-		volume = 0
-	}
-	if volume > 100 {
-		volume = 100
-	}
-	_, err := c.soapCall(ctx, controlRenderingControl, urnRenderingControl, "SetVolume", map[string]string{
-		"InstanceID":    "0",
-		"Channel":       "Master",
-		"DesiredVolume": strconv.Itoa(volume),
-	})
+	_, err := c.soapCall(ctx, controlRenderingControl, urnRenderingControl, "SetVolume",
+		soapArg{"InstanceID", "0"},
+		soapArg{"Channel", "Master"},
+		soapArg{"DesiredVolume", desiredVolume(volume)})
 	return err
 }
 
 func (c *Client) GetMute(ctx context.Context) (bool, error) {
-	resp, err := c.soapCall(ctx, controlRenderingControl, urnRenderingControl, "GetMute", map[string]string{
-		"InstanceID": "0",
-		"Channel":    "Master",
-	})
+	resp, err := c.soapCall(ctx, controlRenderingControl, urnRenderingControl, "GetMute",
+		soapArg{"InstanceID", "0"},
+		soapArg{"Channel", "Master"})
 	if err != nil {
 		return false, err
 	}
@@ -58,14 +49,47 @@ func parseCurrentMute(resp map[string]string) (bool, error) {
 }
 
 func (c *Client) SetMute(ctx context.Context, mute bool) error {
-	v := "0"
-	if mute {
-		v = "1"
-	}
-	_, err := c.soapCall(ctx, controlRenderingControl, urnRenderingControl, "SetMute", map[string]string{
-		"InstanceID":  "0",
-		"Channel":     "Master",
-		"DesiredMute": v,
-	})
+	_, err := c.soapCall(ctx, controlRenderingControl, urnRenderingControl, "SetMute",
+		soapArg{"InstanceID", "0"},
+		soapArg{"Channel", "Master"},
+		soapArg{"DesiredMute", soapBool(mute)})
 	return err
+}
+
+func (c *Client) GetGroupVolume(ctx context.Context) (int, error) {
+	resp, err := c.soapCall(ctx, controlGroupRendering, urnGroupRenderingControl, "GetGroupVolume",
+		soapArg{"InstanceID", "0"})
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(resp["CurrentVolume"])
+}
+
+func (c *Client) SetGroupVolume(ctx context.Context, volume int) error {
+	// SnapshotGroupVolume first (Sonos convention).
+	_, _ = c.soapCall(ctx, controlGroupRendering, urnGroupRenderingControl, "SnapshotGroupVolume", soapArg{"InstanceID", "0"})
+	_, err := c.soapCall(ctx, controlGroupRendering, urnGroupRenderingControl, "SetGroupVolume",
+		soapArg{"InstanceID", "0"},
+		soapArg{"DesiredVolume", desiredVolume(volume)})
+	return err
+}
+
+func (c *Client) GetGroupMute(ctx context.Context) (bool, error) {
+	resp, err := c.soapCall(ctx, controlGroupRendering, urnGroupRenderingControl, "GetGroupMute",
+		soapArg{"InstanceID", "0"})
+	if err != nil {
+		return false, err
+	}
+	return parseCurrentMute(resp)
+}
+
+func (c *Client) SetGroupMute(ctx context.Context, mute bool) error {
+	_, err := c.soapCall(ctx, controlGroupRendering, urnGroupRenderingControl, "SetGroupMute",
+		soapArg{"InstanceID", "0"},
+		soapArg{"DesiredMute", soapBool(mute)})
+	return err
+}
+
+func desiredVolume(volume int) string {
+	return strconv.Itoa(min(max(volume, 0), 100))
 }

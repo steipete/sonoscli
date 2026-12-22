@@ -1,21 +1,20 @@
 package sonos
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strconv"
 )
 
 func (c *Client) transportAction(ctx context.Context, action string) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, action, map[string]string{
-		"InstanceID": "0",
-		"Speed":      "1",
-	})
+	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, action, soapArg{"InstanceID", "0"})
 	return err
 }
 
 func (c *Client) Play(ctx context.Context) error {
-	return c.transportAction(ctx, "Play")
+	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "Play", soapArg{"InstanceID", "0"}, soapArg{"Speed", "1"})
+	return err
 }
 
 func (c *Client) Pause(ctx context.Context) error {
@@ -30,13 +29,11 @@ func (c *Client) Stop(ctx context.Context) error {
 // x-sonos-htastream) reject Stop with UPnP error 701 (Transition not available).
 // In that case, this is treated as a successful no-op.
 func (c *Client) StopOrNoop(ctx context.Context) error {
-	if err := c.Stop(ctx); err != nil {
-		if upnpErr, ok := errors.AsType[*UPnPError](err); ok && upnpErr.Code == "701" {
-			return nil
-		}
-		return err
+	err := c.Stop(ctx)
+	if upnpErr, ok := errors.AsType[*UPnPError](err); ok && upnpErr.Code == "701" {
+		return nil
 	}
-	return nil
+	return err
 }
 
 func (c *Client) Next(ctx context.Context) error {
@@ -51,95 +48,48 @@ func (c *Client) Previous(ctx context.Context) error {
 // rejects the transition (common for some streaming sources), it falls back
 // to restarting the current track by seeking to 0:00:00.
 func (c *Client) PreviousOrRestart(ctx context.Context) error {
-	if err := c.Previous(ctx); err != nil {
-		if upnpErr, ok := errors.AsType[*UPnPError](err); ok {
-			// Observed on some sources (e.g. Spotify): Previous returns a UPnP error
-			// instead of restarting the current track like the Sonos controller does.
-			// 701 = Transition not available
-			// 711 = Illegal seek target (some devices misuse this for Previous)
-			if upnpErr.Code == "701" || upnpErr.Code == "711" {
-				return c.SeekRelTime(ctx, "0:00:00")
-			}
+	err := c.Previous(ctx)
+	if upnpErr, ok := errors.AsType[*UPnPError](err); ok {
+		// Observed on some sources (e.g. Spotify): Previous returns a UPnP error
+		// instead of restarting the current track like the Sonos controller does.
+		// 701 = Transition not available
+		// 711 = Illegal seek target (some devices misuse this for Previous)
+		if upnpErr.Code == "701" || upnpErr.Code == "711" {
+			return c.seek(ctx, "REL_TIME", "0:00:00")
 		}
-		return err
 	}
-	return nil
-}
-
-func (c *Client) SeekRelTime(ctx context.Context, hhmmss string) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "Seek", map[string]string{
-		"InstanceID": "0",
-		"Unit":       "REL_TIME",
-		"Target":     hhmmss,
-	})
 	return err
 }
 
-func (c *Client) SeekTrackNumber(ctx context.Context, oneBasedTrackNumber int) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "Seek", map[string]string{
-		"InstanceID": "0",
-		"Unit":       "TRACK_NR",
-		"Target":     strconv.Itoa(oneBasedTrackNumber),
-	})
+func (c *Client) seek(ctx context.Context, unit, target string) error {
+	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "Seek",
+		soapArg{"InstanceID", "0"}, soapArg{"Unit", unit}, soapArg{"Target", target})
 	return err
 }
 
 func (c *Client) SetAVTransportURI(ctx context.Context, uri, meta string) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "SetAVTransportURI", map[string]string{
-		"InstanceID":         "0",
-		"CurrentURI":         uri,
-		"CurrentURIMetaData": meta,
-	})
-	return err
-}
-
-func (c *Client) BecomeCoordinatorOfStandaloneGroup(ctx context.Context) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "BecomeCoordinatorOfStandaloneGroup", map[string]string{
-		"InstanceID": "0",
-	})
+	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "SetAVTransportURI",
+		soapArg{"InstanceID", "0"},
+		soapArg{"CurrentURI", uri},
+		soapArg{"CurrentURIMetaData", meta})
 	return err
 }
 
 func (c *Client) RemoveAllTracksFromQueue(ctx context.Context) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "RemoveAllTracksFromQueue", map[string]string{
-		"InstanceID": "0",
-	})
-	return err
-}
-
-func (c *Client) RemoveTrackFromQueue(ctx context.Context, oneBasedTrackNumber int) error {
-	_, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "RemoveTrackFromQueue", map[string]string{
-		"InstanceID": "0",
-		"ObjectID":   "Q:0/" + strconv.Itoa(oneBasedTrackNumber),
-		"UpdateID":   "0",
-	})
-	return err
+	return c.transportAction(ctx, "RemoveAllTracksFromQueue")
 }
 
 func (c *Client) AddURIToQueue(ctx context.Context, enqueuedURI, enqueuedMeta string, desiredFirstTrackNumber int, enqueueAsNext bool) (firstTrackNumber int, err error) {
-	asNext := "0"
-	if enqueueAsNext {
-		asNext = "1"
-	}
-	resp, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "AddURIToQueue", map[string]string{
-		"InstanceID":                      "0",
-		"EnqueuedURI":                     enqueuedURI,
-		"EnqueuedURIMetaData":             enqueuedMeta,
-		"DesiredFirstTrackNumberEnqueued": strconv.Itoa(desiredFirstTrackNumber),
-		"EnqueueAsNext":                   asNext,
-	})
+	resp, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "AddURIToQueue",
+		soapArg{"InstanceID", "0"},
+		soapArg{"EnqueuedURI", enqueuedURI},
+		soapArg{"EnqueuedURIMetaData", enqueuedMeta},
+		soapArg{"DesiredFirstTrackNumberEnqueued", strconv.Itoa(desiredFirstTrackNumber)},
+		soapArg{"EnqueueAsNext", soapBool(enqueueAsNext)})
 	if err != nil {
 		return 0, err
 	}
-	v := resp["FirstTrackNumberEnqueued"]
-	if v == "" {
-		return 0, nil
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
+	return strconv.Atoi(cmp.Or(resp["FirstTrackNumberEnqueued"], "0"))
 }
 
 type PositionInfo struct {
@@ -151,9 +101,8 @@ type PositionInfo struct {
 }
 
 func (c *Client) GetPositionInfo(ctx context.Context) (PositionInfo, error) {
-	resp, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "GetPositionInfo", map[string]string{
-		"InstanceID": "0",
-	})
+	resp, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "GetPositionInfo",
+		soapArg{"InstanceID", "0"})
 	if err != nil {
 		return PositionInfo{}, err
 	}
@@ -173,9 +122,8 @@ type TransportInfo struct {
 }
 
 func (c *Client) GetTransportInfo(ctx context.Context) (TransportInfo, error) {
-	resp, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "GetTransportInfo", map[string]string{
-		"InstanceID": "0",
-	})
+	resp, err := c.soapCall(ctx, controlAVTransport, urnAVTransport, "GetTransportInfo",
+		soapArg{"InstanceID", "0"})
 	if err != nil {
 		return TransportInfo{}, err
 	}

@@ -12,6 +12,7 @@ import (
 )
 
 func TestPlaySMAPIRadio(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		itemType string
 		service  MusicServiceDescriptor
@@ -22,6 +23,7 @@ func TestPlaySMAPIRadio(t *testing.T) {
 		{"program", MusicServiceDescriptor{ID: "303", ServiceType: "77575", Auth: MusicServiceAuthDeviceLink}, "x-sonosapi-radio:s%3A24%20%26%3C?sid=303&flags=8300&sn=0", "SA_RINCON77575_X_#Svc77575-0-Token"},
 	} {
 		t.Run(tc.itemType, func(t *testing.T) {
+			t.Parallel()
 			const title = "A & B: <Live> Radio"
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -4,34 +4,25 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
 	"net/netip"
-	"reflect"
 	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
-	"time"
 )
 
 func TestSubnetScanHonorsMasksAndSkipsPointToPoint(t *testing.T) {
-	oldIfaces, oldAddrs, oldPort := netInterfacesFunc, ifaceAddrsFunc, isPortOpenFunc
-	t.Cleanup(func() {
-		netInterfacesFunc, ifaceAddrsFunc, isPortOpenFunc = oldIfaces, oldAddrs, oldPort
-	})
-
-	netInterfacesFunc = func() ([]net.Interface, error) {
-		return []net.Interface{
-			{Index: 1, Flags: net.FlagUp | net.FlagPointToPoint},
-			{Index: 2, Flags: net.FlagUp | net.FlagLoopback},
-			{Index: 3, Flags: net.FlagUp},
-		}, nil
+	t.Parallel()
+	ifaces := []net.Interface{
+		{Index: 1, Flags: net.FlagUp | net.FlagPointToPoint},
+		{Index: 2, Flags: net.FlagUp | net.FlagLoopback},
+		{Index: 3, Flags: net.FlagUp},
 	}
 	addr := func(ip string, bits int) *net.IPNet {
 		return &net.IPNet{IP: net.ParseIP(ip), Mask: net.CIDRMask(bits, 32)}
 	}
 	onlyLinkLocal := false
-	ifaceAddrsFunc = func(iface net.Interface) ([]net.Addr, error) {
+	addrsFor := func(iface *net.Interface) ([]net.Addr, error) {
 		switch iface.Index {
 		case 1:
 			return []net.Addr{addr("198.51.100.5", 24)}, nil
@@ -52,14 +43,15 @@ func TestSubnetScanHonorsMasksAndSkipsPointToPoint(t *testing.T) {
 		}
 	}
 
-	got, err := localIPv4Subnets()
+	got := eligibleSubnets(ifaces, addrsFor)
 	want := []netip.Prefix{netip.MustParsePrefix("192.0.2.4/30"), netip.MustParsePrefix("203.0.113.0/24")}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("localIPv4Subnets = %v, %v, want %v", got, err, want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("localIPv4Subnets = %v, want %v", got, want)
 	}
 	var mu sync.Mutex
 	var probed []string
-	isPortOpenFunc = func(_ context.Context, ip string, _ int, _ time.Duration) bool {
+	d := discoverer{subnets: func() ([]netip.Prefix, error) { return got, nil }}
+	d.probe = func(_ context.Context, _ *Client, ip string) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		if want[0].Contains(netip.MustParseAddr(ip)) {
@@ -69,7 +61,7 @@ func TestSubnetScanHonorsMasksAndSkipsPointToPoint(t *testing.T) {
 		}
 		return false
 	}
-	if _, err := scanAnySpeakerIP(t.Context()); !errors.Is(err, errNoSubnetSpeaker) {
+	if _, err := d.scanAnySpeakerIP(t.Context()); !errors.Is(err, errNoSubnetSpeaker) {
 		t.Fatalf("scan error = %v", err)
 	}
 	slices.Sort(probed)
@@ -77,24 +69,20 @@ func TestSubnetScanHonorsMasksAndSkipsPointToPoint(t *testing.T) {
 		t.Fatalf("narrow subnet probes = %v", probed)
 	}
 	onlyLinkLocal = true
-	got, err = localIPv4Subnets()
-	if err != nil || !slices.Equal(got, []netip.Prefix{netip.MustParsePrefix("169.254.30.0/24")}) {
-		t.Fatalf("link-local fallback = %v, %v", got, err)
+	got = eligibleSubnets(ifaces, addrsFor)
+	if !slices.Equal(got, []netip.Prefix{netip.MustParsePrefix("169.254.30.0/24")}) {
+		t.Fatalf("link-local fallback = %v", got)
 	}
 }
 
 func TestSubnetScanCancelsRemainingProbesWhenSpeakerFound(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		oldLocal, oldPort, oldFetch := localIPv4SubnetsFunc, isPortOpenFunc, fetchDeviceDescriptionFunc
-		t.Cleanup(func() {
-			localIPv4SubnetsFunc, isPortOpenFunc, fetchDeviceDescriptionFunc = oldLocal, oldPort, oldFetch
-		})
 		const speaker = "192.0.2.2"
 		probeStarted, probeCanceled := make(chan struct{}), make(chan struct{})
-		localIPv4SubnetsFunc = func() ([]netip.Prefix, error) {
-			return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/30")}, nil
-		}
-		isPortOpenFunc = func(ctx context.Context, ip string, _ int, _ time.Duration) bool {
+		var d discoverer
+		d.scanFor(speaker)
+		d.probe = func(ctx context.Context, _ *Client, ip string) bool {
 			if ip == speaker {
 				<-probeStarted
 				return true
@@ -104,10 +92,7 @@ func TestSubnetScanCancelsRemainingProbesWhenSpeakerFound(t *testing.T) {
 			close(probeCanceled)
 			return false
 		}
-		fetchDeviceDescriptionFunc = func(context.Context, *http.Client, string) (string, string, string, error) {
-			return "Den", "RINCON_DEN", speaker, nil
-		}
-		got, err := scanAnySpeakerIP(t.Context())
+		got, err := d.scanAnySpeakerIP(t.Context())
 		if err != nil || got != speaker {
 			t.Fatalf("scan = %q, %v", got, err)
 		}

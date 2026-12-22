@@ -1,13 +1,14 @@
 package sonos
 
 import (
-	"fmt"
-	"reflect"
+	"maps"
 	"slices"
+	"strconv"
 	"testing"
 )
 
 func TestParseZoneGroupStateXML(t *testing.T) {
+	t.Parallel()
 	payload := `
 <ZoneGroupState>
   <ZoneGroups>
@@ -39,6 +40,7 @@ func TestParseZoneGroupStateXML(t *testing.T) {
 }
 
 func TestParseZoneGroupStateXML_NamePrefersVisibleOverSatellite(t *testing.T) {
+	t.Parallel()
 	payload := `
 	<ZoneGroupState>
 	  <ZoneGroups>
@@ -65,6 +67,7 @@ func TestParseZoneGroupStateXML_NamePrefersVisibleOverSatellite(t *testing.T) {
 }
 
 func TestFindRoom(t *testing.T) {
+	t.Parallel()
 	top := testTopology(
 		Member{Name: "den", IP: "192.0.2.11", IsVisible: true},
 		Member{Name: "Den", IP: "192.0.2.12", IsVisible: true},
@@ -85,6 +88,7 @@ func TestFindRoom(t *testing.T) {
 		{input: "192.0.2.20", message: "speaker ip not found in topology: 192.0.2.20"},
 	} {
 		t.Run(tt.input, func(t *testing.T) {
+			t.Parallel()
 			room, err := top.FindRoom(tt.input)
 			if tt.message == "" {
 				if err != nil || room.IP != tt.ip {
@@ -115,7 +119,14 @@ func ownView(responder Member, groups ...Group) Topology {
 	return top
 }
 
+func equalTopology(a, b Topology) bool {
+	return a.ResponderIP == b.ResponderIP && maps.Equal(a.ByIP, b.ByIP) && slices.EqualFunc(a.Groups, b.Groups, func(x, y Group) bool {
+		return x.ID == y.ID && x.Coordinator == y.Coordinator && slices.Equal(x.Members, y.Members)
+	})
+}
+
 func TestTopologyWithOwnGroups(t *testing.T) {
+	t.Parallel()
 	a := Member{IP: "192.0.2.1", Name: "A", IsVisible: true}
 	b := Member{IP: "192.0.2.2", Name: "B", IsVisible: true}
 	c := Member{IP: "192.0.2.3", Name: "C", IsVisible: true}
@@ -178,26 +189,19 @@ func TestTopologyWithOwnGroups(t *testing.T) {
 		{"no-op", ownView(b, cg, bg, ag), []Topology{standalone}, ownView(b, cg, bg, ag)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			original := ownView(Member{IP: tt.base.ResponderIP}, slices.Clone(tt.base.Groups)...)
 			for i := range original.Groups {
 				original.Groups[i].Members = slices.Clone(original.Groups[i].Members)
 			}
-			got := tt.base.WithOwnGroups(tt.views)
-			got.answered = nil
-			if reflect.DeepEqual(tt.want, tt.base) && !reflect.DeepEqual(got, tt.base) {
-				t.Fatalf("no-op changed the base: %+v", got)
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("WithOwnGroups = %+v, want %+v", got, tt.want)
-			}
 			reversed := slices.Clone(tt.views)
 			slices.Reverse(reversed)
-			got = tt.base.WithOwnGroups(reversed)
-			got.answered = nil
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("WithOwnGroups reversed = %+v, want %+v", got, tt.want)
+			for _, views := range [][]Topology{tt.views, reversed} {
+				if got := tt.base.WithOwnGroups(views); !equalTopology(got, tt.want) {
+					t.Fatalf("WithOwnGroups = %+v, want %+v", got, tt.want)
+				}
 			}
-			if !reflect.DeepEqual(tt.base, original) {
+			if !equalTopology(tt.base, original) {
 				t.Fatalf("base was modified: %+v, want %+v", tt.base, original)
 			}
 		})
@@ -205,6 +209,7 @@ func TestTopologyWithOwnGroups(t *testing.T) {
 }
 
 func TestTopologyWithOwnGroupsKeepsLinksForFollowUp(t *testing.T) {
+	t.Parallel()
 	a := Member{IP: "192.0.2.1", Name: "A", IsVisible: true}
 	b := Member{IP: "192.0.2.2", Name: "B", IsVisible: true}
 	c := Member{IP: "192.0.2.3", Name: "C", IsVisible: true}
@@ -215,17 +220,18 @@ func TestTopologyWithOwnGroupsKeepsLinksForFollowUp(t *testing.T) {
 		t.Fatalf("first reply grouped A under %+v, want B as A says itself", group.Coordinator)
 	}
 	final := first.WithOwnGroups([]Topology{ownView(b, ownGroup("b", b, a, b))})
-	final.answered = nil
+
 	want := ownView(c, ownGroup("b", b, a, b), ownGroup("c", c, c))
-	if !reflect.DeepEqual(final, want) {
+	if !equalTopology(final, want) {
 		t.Fatalf("WithOwnGroups after follow-up = %+v, want %+v", final, want)
 	}
 }
 
 func TestResolveGroupCoordinatorLongChain(t *testing.T) {
+	t.Parallel()
 	links := map[string]string{"10": "10"}
 	for i := range 10 {
-		links[fmt.Sprint(i)] = fmt.Sprint(i + 1)
+		links[strconv.Itoa(i)] = strconv.Itoa(i + 1)
 	}
 	if got := resolveGroupCoordinator("0", links); got != "10" {
 		t.Fatalf("resolved coordinator = %s, want 10", got)
@@ -233,6 +239,7 @@ func TestResolveGroupCoordinatorLongChain(t *testing.T) {
 }
 
 func TestTopologyWithOwnGroupsRemembersWhoAnswered(t *testing.T) {
+	t.Parallel()
 	a := Member{IP: "192.0.2.1", Name: "A", IsVisible: true}
 	b := Member{IP: "192.0.2.2", Name: "B", IsVisible: true}
 	c := Member{IP: "192.0.2.3", Name: "C", IsVisible: true}

@@ -2,6 +2,7 @@ package sonos
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -28,87 +29,60 @@ func parseSecondTimeout(h string) (time.Duration, bool) {
 	return time.Duration(secs) * time.Second, true
 }
 
-func grantedTimeout(resp *http.Response, requested time.Duration) time.Duration {
-	if timeout, ok := parseSecondTimeout(resp.Header.Get("TIMEOUT")); ok {
-		return timeout
-	}
-	return requested
+func (c *Client) Subscribe(ctx context.Context, eventPath, callbackURL string, requestedTimeout time.Duration) (Subscription, error) {
+	return c.subscription(ctx, "subscribe", Subscription{URL: c.baseURL() + eventPath}, callbackURL, requestedTimeout)
 }
 
-func (c *Client) Subscribe(ctx context.Context, eventPath string, callbackURL string, requestedTimeout time.Duration) (Subscription, error) {
-	req, err := http.NewRequestWithContext(ctx, "SUBSCRIBE", c.baseURL()+eventPath, nil)
+func (c *Client) Renew(ctx context.Context, sub Subscription, requestedTimeout time.Duration) (Subscription, error) {
+	return c.subscription(ctx, "renew", sub, "", requestedTimeout)
+}
+
+func (c *Client) Unsubscribe(ctx context.Context, sub Subscription) error {
+	_, err := c.subscription(ctx, "unsubscribe", sub, "", 0)
+	return err
+}
+
+func (c *Client) subscription(ctx context.Context, op string, sub Subscription, callback string, requested time.Duration) (Subscription, error) {
+	method := "SUBSCRIBE"
+	if op == "unsubscribe" {
+		method = "UNSUBSCRIBE"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, sub.URL, nil)
 	if err != nil {
 		return Subscription{}, err
 	}
-	req.Header.Set("CALLBACK", "<"+callbackURL+">")
-	req.Header.Set("NT", "upnp:event")
-	if requestedTimeout > 0 {
-		req.Header.Set("TIMEOUT", fmt.Sprintf("Second-%d", int(requestedTimeout.Seconds())))
+	if op == "subscribe" {
+		req.Header.Set("CALLBACK", "<"+callback+">")
+		req.Header.Set("NT", "upnp:event")
+	} else {
+		req.Header.Set("SID", sub.SID)
 	}
-
+	if requested > 0 {
+		req.Header.Set("TIMEOUT", fmt.Sprintf("Second-%d", int(requested.Seconds())))
+	}
 	resp, err := c.HTTP.Do(req) //nolint:gosec // Sonos event URL targets the selected local speaker.
 	if err != nil {
 		return Subscription{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Subscription{}, fmt.Errorf("subscribe failed: %s", resp.Status)
-	}
-
-	sid := strings.TrimSpace(resp.Header.Get("SID"))
-	if sid == "" {
-		return Subscription{}, fmt.Errorf("subscribe response missing SID header")
-	}
-
-	return Subscription{
-		SID:     sid,
-		Timeout: grantedTimeout(resp, requestedTimeout),
-		URL:     c.baseURL() + eventPath,
-	}, nil
-}
-
-func (c *Client) Renew(ctx context.Context, sub Subscription, requestedTimeout time.Duration) (Subscription, error) {
-	req, err := http.NewRequestWithContext(ctx, "SUBSCRIBE", sub.URL, nil)
-	if err != nil {
-		return Subscription{}, err
-	}
-	req.Header.Set("SID", sub.SID)
-	if requestedTimeout > 0 {
-		req.Header.Set("TIMEOUT", fmt.Sprintf("Second-%d", int(requestedTimeout.Seconds())))
-	}
-
-	resp, err := c.HTTP.Do(req) //nolint:gosec // Sonos event URL targets an existing local subscription.
-	if err != nil {
-		return Subscription{}, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Subscription{}, fmt.Errorf("renew failed: %s", resp.Status)
-	}
-
-	sub.Timeout = grantedTimeout(resp, requestedTimeout)
-	return sub, nil
-}
-
-func (c *Client) Unsubscribe(ctx context.Context, sub Subscription) error {
-	req, err := http.NewRequestWithContext(ctx, "UNSUBSCRIBE", sub.URL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("SID", sub.SID)
-	resp, err := c.HTTP.Do(req) //nolint:gosec // Sonos event URL targets an existing local subscription.
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusPreconditionFailed {
+	if op == "unsubscribe" && resp.StatusCode == http.StatusPreconditionFailed {
 		// Precondition Failed: speaker rebooted or already unsubscribed. Treat as success.
-		return nil
+		return Subscription{}, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("unsubscribe failed: %s", resp.Status)
+		return Subscription{}, fmt.Errorf("%s failed: %s", op, resp.Status)
 	}
-	return nil
+	if op == "subscribe" {
+		sub.SID = strings.TrimSpace(resp.Header.Get("SID"))
+		if sub.SID == "" {
+			return Subscription{}, errors.New("subscribe response missing SID header")
+		}
+	}
+	sub.Timeout = requested
+	if timeout, ok := parseSecondTimeout(resp.Header.Get("TIMEOUT")); ok {
+		sub.Timeout = timeout
+	}
+	return sub, nil
 }
 
 func (c *Client) SubscribeAVTransport(ctx context.Context, callbackURL string, requestedTimeout time.Duration) (Subscription, error) {

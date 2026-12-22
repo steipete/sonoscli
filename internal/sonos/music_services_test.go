@@ -1,11 +1,8 @@
 package sonos
 
 import (
-	"context"
-	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestListAvailableServices(t *testing.T) {
@@ -22,29 +19,8 @@ func TestListAvailableServices(t *testing.T) {
 </Services>`
 	escaped := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(servicesXML)
 
-	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		if !strings.Contains(r.Header.Get("SOAPACTION"), "MusicServices:1#ListAvailableServices") {
-			t.Fatalf("SOAPACTION: %q", r.Header.Get("SOAPACTION"))
-		}
-		return httpResponse(200, `<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:ListAvailableServicesResponse xmlns:u="urn:schemas-upnp-org:service:MusicServices:1">
-      <AvailableServiceDescriptorList>`+escaped+`</AvailableServiceDescriptorList>
-    </u:ListAvailableServicesResponse>
-  </s:Body>
-</s:Envelope>`), nil
-	})
-
-	c := &Client{
-		IP: "192.0.2.1",
-		HTTP: &http.Client{
-			Timeout:   time.Second,
-			Transport: rt,
-		},
-	}
-
-	services, err := c.ListAvailableServices(context.Background())
+	c := speakerWithSOAP(t, controlMusicServices, urnMusicServices, soapExchange{"ListAvailableServices", "", "<AvailableServiceDescriptorList>" + escaped + "</AvailableServiceDescriptorList>"})
+	services, err := c.ListAvailableServices(t.Context())
 	if err != nil {
 		t.Fatalf("ListAvailableServices: %v", err)
 	}
@@ -63,19 +39,8 @@ func TestListAvailableServices(t *testing.T) {
 func TestListAvailableServices_MissingPayloadErrors(t *testing.T) {
 	t.Parallel()
 
-	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		return httpResponse(200, `<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:ListAvailableServicesResponse xmlns:u="urn:schemas-upnp-org:service:MusicServices:1">
-      <AvailableServiceDescriptorList>   </AvailableServiceDescriptorList>
-    </u:ListAvailableServicesResponse>
-  </s:Body>
-</s:Envelope>`), nil
-	})
-
-	c := &Client{IP: "192.0.2.1", HTTP: &http.Client{Timeout: time.Second, Transport: rt}}
-	if _, err := c.ListAvailableServices(context.Background()); err == nil {
+	c := speakerWithSOAP(t, controlMusicServices, urnMusicServices, soapExchange{"ListAvailableServices", "", "<AvailableServiceDescriptorList>   </AvailableServiceDescriptorList>"})
+	if _, err := c.ListAvailableServices(t.Context()); err == nil {
 		t.Fatalf("expected error")
 	}
 }

@@ -4,12 +4,8 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
-	"time"
 )
 
 type Device struct {
@@ -28,91 +24,35 @@ type deviceDescription struct {
 	} `xml:"device"`
 }
 
-func fetchDeviceDescription(ctx context.Context, httpClient *http.Client, locationURL string) (name, udn, ip string, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, locationURL, nil)
-	if err != nil {
-		return "", "", "", err
-	}
-	resp, err := doRequest(ctx, httpClient, req)
-	if err != nil {
-		return "", "", "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return "", "", "", fmt.Errorf("device description: %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return "", "", "", err
-	}
+func (c *Client) GetDeviceDescription(ctx context.Context) (Device, error) {
+	return c.fetchDeviceDescription(ctx, c.baseURL()+"/xml/device_description.xml")
+}
 
+func (c *Client) fetchDeviceDescription(ctx context.Context, location string) (Device, error) {
+	b, err := getBytes(ctx, location, "device description", 2<<20, func(req *http.Request) (*http.Response, error) {
+		return c.doRequest(req, true)
+	})
+	if err != nil {
+		return Device{}, err
+	}
 	var dd deviceDescription
 	if err := xml.Unmarshal(b, &dd); err != nil {
-		return "", "", "", err
+		return Device{}, err
 	}
 
 	// Filter out non-Sonos UPnP devices that might respond to our SSDP search.
 	deviceType := strings.TrimSpace(dd.Device.DeviceType)
 	manufacturer := strings.TrimSpace(dd.Device.Manufacturer)
 	if deviceType != "urn:schemas-upnp-org:device:ZonePlayer:1" && !strings.Contains(strings.ToLower(manufacturer), "sonos") {
-		return "", "", "", fmt.Errorf("not a sonos ZonePlayer (deviceType=%q manufacturer=%q)", deviceType, manufacturer)
+		return Device{}, fmt.Errorf("not a sonos ZonePlayer (deviceType=%q manufacturer=%q)", deviceType, manufacturer)
 	}
 
-	name = strings.TrimSpace(dd.Device.RoomName)
-	udn = strings.TrimPrefix(strings.TrimSpace(dd.Device.UDN), "uuid:")
+	name := strings.TrimSpace(dd.Device.RoomName)
+	udn := strings.TrimPrefix(strings.TrimSpace(dd.Device.UDN), "uuid:")
 
-	ip, err = hostToIP(locationURL)
-	if err != nil {
-		return "", "", "", err
-	}
-	return name, udn, ip, nil
-}
-
-func defaultHTTPClient(timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		timeout = DefaultTimeout
-	}
-
-	dialer := &net.Dialer{
-		Timeout: timeout,
-	}
-
-	proxyFromEnv := http.ProxyFromEnvironment
-	tr := &http.Transport{
-		// Avoid routing local Sonos traffic via HTTP proxy env vars.
-		Proxy: func(req *http.Request) (*url.URL, error) {
-			host := req.URL.Hostname()
-			if ip := net.ParseIP(host); ip != nil {
-				if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
-					return nil, nil
-				}
-			}
-			return proxyFromEnv(req)
-		},
-
-		DialContext:         dialer.DialContext,
-		DisableKeepAlives:   true,
-		ForceAttemptHTTP2:   false,
-		TLSHandshakeTimeout: timeout,
-	}
-
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: tr,
-	}
-}
-
-func (c *Client) GetDeviceDescription(ctx context.Context) (Device, error) {
-	location := c.baseURL() + "/xml/device_description.xml"
-	name, udn, ip, err := fetchDeviceDescription(ctx, c.HTTP, location)
+	ip, err := hostToIP(location)
 	if err != nil {
 		return Device{}, err
 	}
-	return Device{
-		IP:       ip,
-		Name:     name,
-		UDN:      udn,
-		Location: location,
-	}, nil
+	return Device{IP: ip, Name: name, UDN: udn, Location: location}, nil
 }

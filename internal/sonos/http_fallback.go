@@ -1,6 +1,7 @@
 package sonos
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -10,13 +11,10 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 )
-
-type readOnlySOAPKey struct{}
 
 const (
 	requestUnsent int32 = iota
@@ -24,23 +22,8 @@ const (
 	requestPossiblySent
 )
 
-// curlRoundTripFunc exists for unit tests.
-var curlRoundTripFunc = curlRoundTrip
-
-func doRequest(ctx context.Context, httpClient *http.Client, req *http.Request) (*http.Response, error) {
-	if req == nil {
-		return nil, errors.New("nil request")
-	}
-
-	// Ensure we can retry the request body for the curl fallback.
-	if req.Body != nil && req.GetBody == nil {
-		if err := enableBodyReplay(req); err != nil {
-			return nil, err
-		}
-	}
-
-	readOnly, _ := req.Context().Value(readOnlySOAPKey{}).(bool)
-	readOnly = readOnly || req.Method == http.MethodGet || req.Method == http.MethodHead
+func (c *Client) doRequest(req *http.Request, readOnly bool) (*http.Response, error) {
+	ctx := req.Context()
 	var writeState atomic.Int32
 	if !readOnly {
 		trace := &httptrace.ClientTrace{
@@ -57,7 +40,7 @@ func doRequest(ctx context.Context, httpClient *http.Client, req *http.Request) 
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	}
 
-	resp, err := httpClient.Do(req) //nolint:gosec // Primary client request is built from validated Sonos URLs.
+	resp, err := c.HTTP.Do(req) //nolint:gosec // Primary client request is built from validated Sonos URLs.
 	if err == nil {
 		return resp, nil
 	}
@@ -69,8 +52,12 @@ func doRequest(ctx context.Context, httpClient *http.Client, req *http.Request) 
 		return nil, err
 	}
 
-	timeout := fallbackTimeout(ctx, httpClient.Timeout)
-	curlResp, curlErr := curlRoundTripFunc(ctx, req, timeout)
+	timeout := fallbackTimeout(ctx, c.HTTP.Timeout)
+	curl := c.curl
+	if curl == nil {
+		curl = curlRoundTrip
+	}
+	curlResp, curlErr := curl(ctx, req, timeout)
 	if curlErr != nil {
 		err = fmt.Errorf("%w (curl fallback failed: %w)", err, curlErr)
 		const curlTimeoutExitCode = 28
@@ -103,21 +90,7 @@ func fallbackTimeout(ctx context.Context, clientTimeout time.Duration) time.Dura
 }
 
 func shouldCurlFallback(req *http.Request, err error) bool {
-	if req.URL == nil {
-		return false
-	}
-	host := req.URL.Hostname()
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	if !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
-		return false
-	}
-	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-		return false
-	}
-	return isTimeoutLike(err)
+	return (req.URL.Scheme == "http" || req.URL.Scheme == "https") && localIP(req.URL.Hostname()) && isTimeoutLike(err)
 }
 
 func isTimeoutLike(err error) bool {
@@ -134,23 +107,6 @@ func isTimeoutLike(err error) bool {
 	// "context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
 	msg := err.Error()
 	return strings.Contains(msg, "Client.Timeout exceeded") || strings.Contains(msg, "timeout")
-}
-
-func enableBodyReplay(req *http.Request) error {
-	const max = 2 << 20 // 2 MiB
-	b, err := io.ReadAll(io.LimitReader(req.Body, max+1))
-	_ = req.Body.Close()
-	if err != nil {
-		return err
-	}
-	if len(b) > max {
-		return fmt.Errorf("request body too large for curl fallback: %d bytes", len(b))
-	}
-	req.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(b)), nil
-	}
-	req.Body = io.NopCloser(bytes.NewReader(b))
-	return nil
 }
 
 func curlRoundTrip(ctx context.Context, req *http.Request, timeout time.Duration) (*http.Response, error) {
@@ -172,14 +128,15 @@ func curlRoundTrip(ctx context.Context, req *http.Request, timeout time.Duration
 		}
 	}
 
+	seconds := fmt.Sprintf("%.3f", timeout.Seconds())
 	args := []string{
 		"--disable",
 		"--silent",
 		"--show-error",
-		"--include",
+		"--raw", "--http1.1", "--include",
 		"--noproxy", "*",
-		"--max-time", fmt.Sprintf("%.3f", timeout.Seconds()),
-		"--connect-timeout", fmt.Sprintf("%.3f", timeout.Seconds()),
+		"--max-time", seconds,
+		"--connect-timeout", seconds,
 		"--request", req.Method,
 	}
 
@@ -209,109 +166,20 @@ func curlRoundTrip(ctx context.Context, req *http.Request, timeout time.Duration
 		return nil, fmt.Errorf("curl: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
-	resp, err := parseCurlResponse(out, req)
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return parseCurlResponse(out, req)
 }
 
 func parseCurlResponse(out []byte, req *http.Request) (*http.Response, error) {
-	rest := out
+	r := bufio.NewReader(bytes.NewReader(out))
 	for {
-		header, body, err := splitHeaderBody(rest)
+		resp, err := http.ReadResponse(r, req)
 		if err != nil {
 			return nil, err
 		}
-		statusLine, headers, err := parseHeaderBlock(header)
-		if err != nil {
-			return nil, err
-		}
-
-		code, status, proto, major, minor, err := parseStatusLine(statusLine)
-		if err != nil {
-			return nil, err
-		}
-
 		// Skip interim responses (e.g. 100 Continue).
-		if code >= 100 && code < 200 && code != 101 {
-			rest = body
-			continue
+		if resp.StatusCode < 100 || resp.StatusCode >= 200 || resp.StatusCode == http.StatusSwitchingProtocols {
+			return resp, nil
 		}
-
-		return &http.Response{
-			StatusCode:    code,
-			Status:        status,
-			Proto:         proto,
-			ProtoMajor:    major,
-			ProtoMinor:    minor,
-			Header:        headers,
-			Body:          io.NopCloser(bytes.NewReader(body)),
-			ContentLength: int64(len(body)),
-			Request:       req,
-		}, nil
+		_ = resp.Body.Close()
 	}
-}
-
-func splitHeaderBody(out []byte) (headerText string, body []byte, err error) {
-	if before, after, ok := bytes.Cut(out, []byte("\r\n\r\n")); ok {
-		return string(before), after, nil
-	}
-	if before, after, ok := bytes.Cut(out, []byte("\n\n")); ok {
-		return string(before), after, nil
-	}
-	return "", nil, errors.New("curl response missing header separator")
-}
-
-func parseHeaderBlock(headerText string) (statusLine string, headers http.Header, err error) {
-	first, rest, _ := strings.Cut(headerText, "\n")
-	statusLine = strings.TrimRight(first, "\r")
-	if !strings.HasPrefix(statusLine, "HTTP/") {
-		return "", nil, fmt.Errorf("unexpected curl status line: %q", statusLine)
-	}
-
-	headers = make(http.Header)
-	for raw := range strings.SplitSeq(rest, "\n") {
-		line := strings.TrimRight(raw, "\r")
-		if line == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		if k == "" {
-			continue
-		}
-		headers.Add(k, v)
-	}
-	return statusLine, headers, nil
-}
-
-func parseStatusLine(statusLine string) (code int, status string, proto string, major int, minor int, err error) {
-	parts := strings.SplitN(strings.TrimSpace(statusLine), " ", 3)
-	if len(parts) < 2 {
-		return 0, "", "", 0, 0, fmt.Errorf("invalid status line: %q", statusLine)
-	}
-	proto = parts[0]
-	code, err = strconv.Atoi(parts[1])
-	if err != nil {
-		return 0, "", "", 0, 0, fmt.Errorf("invalid status code in status line: %q", statusLine)
-	}
-
-	status = parts[1]
-	if len(parts) == 3 {
-		status += " " + parts[2]
-	}
-
-	// Parse "HTTP/1.1" -> (1, 1)
-	if v, ok := strings.CutPrefix(proto, "HTTP/"); ok {
-		if nums := strings.SplitN(v, ".", 2); len(nums) == 2 {
-			major, _ = strconv.Atoi(nums[0])
-			minor, _ = strconv.Atoi(nums[1])
-		}
-	}
-	return code, status, proto, major, minor, nil
 }

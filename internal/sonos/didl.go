@@ -1,7 +1,7 @@
 package sonos
 
 import (
-	"bytes"
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -20,111 +20,66 @@ type DIDLItem struct {
 	serviceDesc string
 }
 
+type didlElement struct {
+	XMLName  xml.Name
+	Attrs    []xml.Attr    `xml:",any,attr"`
+	Text     string        `xml:",chardata"`
+	Children []didlElement `xml:",any"`
+}
+
 func ParseDIDLItems(didlXML string) ([]DIDLItem, error) {
-	didlXML = strings.TrimSpace(didlXML)
-	if didlXML == "" {
-		return nil, nil
-	}
-
-	dec := xml.NewDecoder(bytes.NewReader([]byte(didlXML)))
+	dec := xml.NewDecoder(strings.NewReader(strings.TrimSpace(didlXML)))
 	var items []DIDLItem
-
 	for {
-		tok, err := dec.Token()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return items, nil
-			}
-			return nil, err
+		var doc didlElement
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return items, nil
 		}
-		se, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		if se.Name.Local != "item" && se.Name.Local != "container" {
-			continue
-		}
-		it, err := parseDIDLItem(dec, se)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, it)
+		items = doc.items(items)
 	}
 }
 
-func parseDIDLItem(dec *xml.Decoder, start xml.StartElement) (DIDLItem, error) {
-	var it DIDLItem
-	for _, a := range start.Attr {
-		if strings.EqualFold(a.Name.Local, "id") {
-			it.ID = strings.TrimSpace(a.Value)
+func (e didlElement) items(items []DIDLItem) []DIDLItem {
+	if !strings.EqualFold(e.XMLName.Local, "item") && !strings.EqualFold(e.XMLName.Local, "container") {
+		for _, child := range e.Children {
+			items = child.items(items)
+		}
+		return items
+	}
+	it := DIDLItem{ID: strings.TrimSpace(attribute(e.Attrs, "id"))}
+	for _, field := range e.Children {
+		value := strings.TrimSpace(field.Text)
+		switch strings.ToLower(field.XMLName.Local) {
+		case "title":
+			it.Title = cmp.Or(it.Title, value)
+		case "res":
+			it.URI = cmp.Or(it.URI, value)
+		case "resmd":
+			it.ResMD = cmp.Or(it.ResMD, value)
+		case "class":
+			it.Class = cmp.Or(it.Class, value)
+		case "desc":
+			if attribute(field.Attrs, "id") == "cdudn" {
+				it.serviceDesc = cmp.Or(it.serviceDesc, value)
+			}
+		case "artist", "creator":
+			it.Artist = cmp.Or(it.Artist, value)
+		case "album":
+			it.Album = cmp.Or(it.Album, value)
+		case "albumarturi":
+			it.AlbumArtURI = cmp.Or(it.AlbumArtURI, value)
 		}
 	}
+	return append(items, it)
+}
 
-	var current string
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return it, err
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			current = strings.ToLower(t.Name.Local)
-			if current == "desc" {
-				current = ""
-				for _, a := range t.Attr {
-					if a.Name.Local == "id" && a.Value == "cdudn" {
-						current = "cdudn"
-						break
-					}
-				}
-			}
-		case xml.EndElement:
-			if t.Name.Local == start.Name.Local {
-				return it, nil
-			}
-			current = ""
-		case xml.CharData:
-			if current == "" {
-				continue
-			}
-			val := strings.TrimSpace(string(t))
-			if val == "" {
-				continue
-			}
-			switch current {
-			case "title":
-				if it.Title == "" {
-					it.Title = val
-				}
-			case "res":
-				if it.URI == "" {
-					it.URI = val
-				}
-			case "resmd":
-				if it.ResMD == "" {
-					it.ResMD = val
-				}
-			case "class":
-				if it.Class == "" {
-					it.Class = val
-				}
-			case "cdudn":
-				if it.serviceDesc == "" {
-					it.serviceDesc = val
-				}
-			case "artist", "creator":
-				if it.Artist == "" {
-					it.Artist = val
-				}
-			case "album":
-				if it.Album == "" {
-					it.Album = val
-				}
-			case "albumarturi":
-				if it.AlbumArtURI == "" {
-					it.AlbumArtURI = val
-				}
-			}
-		}
-	}
+func buildDIDL(id, parentID, title, content, desc string) string {
+	return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
+		`<item id="` + xmlEscapeText(id) + `" parentID="` + xmlEscapeText(parentID) + `" restricted="true">` +
+		`<dc:title>` + xmlEscapeText(title) + `</dc:title>` + content +
+		`<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">` + xmlEscapeText(desc) + `</desc></item></DIDL-Lite>`
 }

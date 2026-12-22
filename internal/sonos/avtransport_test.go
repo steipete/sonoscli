@@ -2,6 +2,7 @@ package sonos
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -83,7 +84,7 @@ func TestTransportRejectedTransition(t *testing.T) {
 				if calls == 1 && strings.Contains(action, "#"+tc.action) {
 					return httpResponse(500, `<s:Fault><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>`+tc.code+`</errorCode><errorDescription>err</errorDescription></UPnPError></detail></s:Fault>`), nil
 				}
-				body, _ := ioReadAllLimit(r.Body, 1<<20)
+				body, _ := io.ReadAll(r.Body)
 				if !tc.restart || calls != 2 || !strings.Contains(action, "#Seek") || !strings.Contains(string(body), instanceArg+"<Unit>REL_TIME</Unit><Target>0:00:00</Target>") {
 					t.Fatalf("unexpected %s: %s", action, body)
 				}

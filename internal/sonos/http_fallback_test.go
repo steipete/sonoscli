@@ -35,7 +35,7 @@ func TestSpeakerCurlFallback(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				raw, _ := ioReadAllLimit(body, 1<<20)
+				raw, _ := io.ReadAll(body)
 				if req.Header.Get("SOAPACTION") == "" || req.Header.Get("Content-Type") == "" || !strings.Contains(string(raw), "<u:GetZoneGroupState") {
 					t.Fatalf("missing SOAP request: %v %s", req.Header, raw)
 				}

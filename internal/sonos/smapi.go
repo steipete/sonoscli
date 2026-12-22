@@ -126,7 +126,7 @@ func (c *SMAPIClient) sendSMAPIRequest(ctx context.Context, endpointURL, method 
 	if err != nil {
 		return smapiResponse{}, err
 	}
-	resp, err := c.httpClient.Do(req) //nolint:gosec // SMAPI endpoint is discovered from Sonos service metadata.
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return smapiResponse{}, err
 	}

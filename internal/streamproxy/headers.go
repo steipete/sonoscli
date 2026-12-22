@@ -38,7 +38,7 @@ func (s *Server) streamHeaders(src Source, icy bool) []streamHeader {
 func (s *Server) writeRawHeaders(rw *bufio.ReadWriter, src Source, icy bool) {
 	_, _ = fmt.Fprint(rw, "HTTP/1.0 200 OK\r\n")
 	for _, h := range s.streamHeaders(src, icy) {
-		_, _ = fmt.Fprintf(rw, "%s: %s\r\n", h.key, sanitizeHeaderValue(h.value)) //nolint:gosec // header value is CR/LF sanitized.
+		_, _ = fmt.Fprintf(rw, "%s: %s\r\n", h.key, sanitizeHeaderValue(h.value))
 	}
 	_, _ = fmt.Fprint(rw, "\r\n")
 	_ = rw.Flush()

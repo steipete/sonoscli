@@ -68,7 +68,7 @@ func (c *Client) soapCall(ctx context.Context, controlPath, serviceURN, action s
 	slog.Debug("soap: request", "action", action, "endpoint", endpointURL)
 	resp, err := c.doRequest(req, readOnly)
 	if err != nil {
-		slog.Debug("soap: request failed", "action", action, "endpoint", endpointURL, "elapsed", time.Since(start).String(), "err", err.Error()) //nolint:gosec // Debug log for local device endpoint diagnostics.
+		slog.Debug("soap: request failed", "action", action, "endpoint", endpointURL, "elapsed", time.Since(start).String(), "err", err.Error())
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -80,7 +80,7 @@ func (c *Client) soapCall(ctx context.Context, controlPath, serviceURN, action s
 		}
 		return nil, err
 	}
-	slog.Debug("soap: response", "action", action, "endpoint", endpointURL, "status", resp.StatusCode, "bytes", len(raw), "elapsed", time.Since(start).String()) //nolint:gosec // Debug log for local device endpoint diagnostics.
+	slog.Debug("soap: response", "action", action, "endpoint", endpointURL, "status", resp.StatusCode, "bytes", len(raw), "elapsed", time.Since(start).String())
 
 	if resp.StatusCode == http.StatusOK {
 		return parseSOAPResponse(raw)

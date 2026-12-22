@@ -95,7 +95,7 @@ func TestSMAPI_TuneInSearchUsesManifestCategories(t *testing.T) {
 </SearchCategories></PresentationMap>`)
 	})
 	mux.HandleFunc("/smapi", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := ioReadAllLimit(r.Body, 1<<20)
+		body, _ := io.ReadAll(r.Body)
 		if !checkSMAPIArgOrder(t, w, body, "id", "term", "index", "count") {
 			return
 		}

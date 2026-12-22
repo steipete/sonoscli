@@ -244,7 +244,7 @@ func (a *app) resolveRoomIPs(ctx context.Context) (speakerIP, coordinatorIP stri
 			return "", "", ctx.Err()
 		}
 		if ip := strings.TrimSpace(a.flags.IP); ip != "" {
-			return ip, ip, nil //nolint:nilerr // An explicit IP is the fallback when topology is unavailable.
+			return ip, ip, nil
 		}
 		return "", "", err
 	}

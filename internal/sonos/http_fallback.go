@@ -40,7 +40,7 @@ func (c *Client) doRequest(req *http.Request, readOnly bool) (*http.Response, er
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	}
 
-	resp, err := c.HTTP.Do(req) //nolint:gosec // Primary client request is built from validated Sonos URLs.
+	resp, err := c.HTTP.Do(req)
 	if err == nil {
 		return resp, nil
 	}

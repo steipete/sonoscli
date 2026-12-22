@@ -37,7 +37,7 @@ func ParseSearchType(s string) (SearchType, error) {
 
 type Client struct {
 	ClientID     string
-	ClientSecret string //nolint:gosec // Spotify API client secret is loaded from user config.
+	ClientSecret string
 
 	AccountsBaseURL string
 	APIBaseURL      string
@@ -118,7 +118,7 @@ func (c *Client) Search(ctx context.Context, query string, typ SearchType, limit
 	}
 	req.Header.Set("Authorization", authorization)
 
-	resp, err := c.HTTP.Do(req) //nolint:gosec // Spotify API base URL is explicit client configuration.
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +263,7 @@ func (c *Client) fetchClientCredentialsToken(ctx context.Context) (token string,
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.ClientID+":"+c.ClientSecret)))
 
-	resp, err := c.HTTP.Do(req) //nolint:gosec // Spotify token endpoint is explicit client configuration.
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -274,7 +274,7 @@ func (c *Client) fetchClientCredentialsToken(ctx context.Context) (token string,
 	}
 
 	var tr struct {
-		AccessToken string `json:"access_token"` //nolint:gosec // OAuth token parsed from Spotify response.
+		AccessToken string `json:"access_token"`
 		TokenType   string `json:"token_type"`
 		ExpiresIn   int    `json:"expires_in"`
 	}

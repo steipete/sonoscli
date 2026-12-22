@@ -60,7 +60,7 @@ func (c *Client) subscription(ctx context.Context, op string, sub Subscription, 
 	if requested > 0 {
 		req.Header.Set("TIMEOUT", fmt.Sprintf("Second-%d", int(requested.Seconds())))
 	}
-	resp, err := c.HTTP.Do(req) //nolint:gosec // Sonos event URL targets the selected local speaker.
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return Subscription{}, err
 	}

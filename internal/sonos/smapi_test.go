@@ -54,7 +54,7 @@ func TestSMAPISearch(t *testing.T) {
 				if got := r.Header.Get("SOAPACTION"); got != `"http://www.sonos.com/Services/1.1#search"` {
 					t.Errorf("SOAPACTION: %q", got)
 				}
-				body, _ := ioReadAllLimit(r.Body, 1<<20)
+				body, _ := io.ReadAll(r.Body)
 				if !checkSMAPIArgOrder(t, w, body, "id", "term", "index", "count") {
 					return
 				}
@@ -112,7 +112,7 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
 			calls := 0
 			client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 				calls++
-				body, err := ioReadAllLimit(r.Body, 1<<20)
+				body, err := io.ReadAll(r.Body)
 				if err != nil {
 					return nil, err
 				}
@@ -225,7 +225,7 @@ func TestSMAPI_OptionalLoginToken(t *testing.T) {
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				body, err := ioReadAllLimit(r.Body, 1<<20)
+				body, err := io.ReadAll(r.Body)
 				if err != nil {
 					t.Error(err)
 					w.WriteHeader(http.StatusBadRequest)
@@ -292,7 +292,7 @@ func TestSMAPI_GetMetadata_Success(t *testing.T) {
 		if got := r.Header.Get("SOAPACTION"); got != `"http://www.sonos.com/Services/1.1#getMetadata"` {
 			t.Errorf("unexpected SOAPACTION: %q", got)
 		}
-		b, _ := ioReadAllLimit(r.Body, 1<<20)
+		b, _ := io.ReadAll(r.Body)
 		seenBody = string(b)
 		if !checkSMAPIArgOrder(t, w, b, "id", "index", "count", "recursive") {
 			return
@@ -444,7 +444,7 @@ func TestSMAPIRefreshOnlyOnce(t *testing.T) {
 	c := &SMAPIClient{Service: MusicServiceDescriptor{ID: "9", SecureURI: "https://service.invalid", Auth: MusicServiceAuthDeviceLink}, HouseholdID: "house", TokenStore: store}
 	c.httpClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
-		body, _ := ioReadAllLimit(r.Body, 1<<20)
+		body, _ := io.ReadAll(r.Body)
 		if calls > 2 {
 			t.Fatal("retried a second refresh")
 		}

@@ -34,7 +34,7 @@ func streamDaemonCommand(configPath string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	return exec.Command(exe, "stream-daemon", "serve", "--config", configPath), nil //nolint:gosec // Re-executes the current binary with its generated config.
+	return exec.Command(exe, "stream-daemon", "serve", "--config", configPath), nil //nolint:gosec,noctx // Re-executes the current binary, which must outlive this command.
 }
 
 func (a *app) launchStreamProxyDaemon(ctx context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
@@ -126,7 +126,7 @@ func streamProxyHealth(ctx context.Context, healthURL string) string {
 		Timeout:       500 * time.Millisecond,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	resp, err := client.Do(req) //nolint:gosec // URL points to the local, token-protected proxy.
+	resp, err := client.Do(req)
 	if err != nil {
 		return streamproxy.HealthWaiting
 	}
@@ -174,7 +174,7 @@ func waitForStreamProxy(ctx context.Context, healthURL string, procExited <-chan
 		if err != nil {
 			return err
 		}
-		resp, err := client.Do(req) //nolint:gosec // URL points to the local proxy URL this process just generated.
+		resp, err := client.Do(req)
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {

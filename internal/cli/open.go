@@ -7,17 +7,17 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-func newOpenCmd(flags *rootFlags) *cobra.Command {
-	return newSpotifyQueueCmd(flags, "open", "Enqueue a Spotify item and start playback",
+func newOpenCmd(a *app) *cobra.Command {
+	return newSpotifyQueueCmd(a, "open", "Enqueue a Spotify item and start playback",
 		"Adds a Spotify item to the Sonos queue using AVTransport.AddURIToQueue, then starts playback on the coordinator.")
 }
 
-func newEnqueueCmd(flags *rootFlags) *cobra.Command {
-	return newSpotifyQueueCmd(flags, "enqueue", "Enqueue a Spotify item (does not start playback)",
+func newEnqueueCmd(a *app) *cobra.Command {
+	return newSpotifyQueueCmd(a, "enqueue", "Enqueue a Spotify item (does not start playback)",
 		"Adds a Spotify item to the Sonos queue using AVTransport.AddURIToQueue (no Play).")
 }
 
-func newSpotifyQueueCmd(flags *rootFlags, action, short, long string) *cobra.Command {
+func newSpotifyQueueCmd(a *app, action, short, long string) *cobra.Command {
 	var opts sonos.EnqueueOptions
 	opts.PlayNow = action == "open"
 	cmd := &cobra.Command{
@@ -27,7 +27,7 @@ func newSpotifyQueueCmd(flags *rootFlags, action, short, long string) *cobra.Com
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			c, err := coordinatorClient(ctx, flags)
+			c, err := a.coordinatorClient(ctx)
 			if err != nil {
 				return err
 			}
@@ -40,7 +40,7 @@ func newSpotifyQueueCmd(flags *rootFlags, action, short, long string) *cobra.Com
 			if err != nil {
 				return err
 			}
-			return writeOK(cmd, flags, action, map[string]any{"coordinatorIP": c.IP, "pos": pos})
+			return a.writeOK(cmd, action, map[string]any{"coordinatorIP": c.IP, "pos": pos})
 		},
 	}
 

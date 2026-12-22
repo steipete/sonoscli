@@ -28,12 +28,8 @@ type FileSMAPITokenStore struct {
 	path string
 }
 
-func NewDefaultSMAPITokenStore() (*FileSMAPITokenStore, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return nil, err
-	}
-	return &FileSMAPITokenStore{path: filepath.Join(dir, "sonoscli", "smapi_tokens.json")}, nil
+func NewSMAPITokenStore(dir string) *FileSMAPITokenStore {
+	return &FileSMAPITokenStore{path: filepath.Join(dir, "smapi_tokens.json")}
 }
 
 func (s *FileSMAPITokenStore) Load(serviceID, householdID string) (SMAPITokenPair, bool, error) {

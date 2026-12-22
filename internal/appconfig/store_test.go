@@ -12,10 +12,7 @@ func TestFileStore_SaveLoad(t *testing.T) {
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	s, err := NewFileStore(path)
-	if err != nil {
-		t.Fatalf("NewFileStore: %v", err)
-	}
+	s := NewStore(dir)
 
 	cfg := Config{DefaultRoom: " Office ", DefaultTimeout: "15000ms", Format: "JSON"}
 	if err := s.Save(cfg); err != nil {
@@ -52,10 +49,7 @@ func TestFileStoreSaveIgnoresFixedTempPath(t *testing.T) {
 	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewFileStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStore(filepath.Dir(path))
 	if err := s.Save(Config{DefaultRoom: "Office"}); err != nil {
 		t.Fatalf("save with an occupied former temp path: %v", err)
 	}
@@ -64,10 +58,7 @@ func TestFileStoreSaveIgnoresFixedTempPath(t *testing.T) {
 func TestFileStoreConcurrentSaves(t *testing.T) {
 	t.Parallel()
 
-	s, err := NewFileStore(filepath.Join(t.TempDir(), "config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStore(t.TempDir())
 	var writers sync.WaitGroup
 	for _, room := range []string{"Office", "Kitchen", "Hall"} {
 		writers.Go(func() {
@@ -93,10 +84,7 @@ func TestFileStoreSaveCleansUpAfterFailedRename(t *testing.T) {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewFileStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewStore(dir)
 	if err := s.Save(Config{}); err == nil {
 		t.Fatal("save over a directory succeeded")
 	}

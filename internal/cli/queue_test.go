@@ -1,177 +1,29 @@
 package cli
 
 import (
-	"context"
-	"errors"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type fakeQueueClient struct {
-	page         sonos.ContentPage
-	listCalls    int
-	clearCalls   int
-	removeCalls  int
-	playCalls    int
-	lastPosition int
-	err          error
-}
-
-func (f *fakeQueueClient) ListQueue(ctx context.Context, start, count int) (sonos.ContentPage, error) {
-	f.listCalls++
-	return f.page, f.err
-}
-
-func (f *fakeQueueClient) ClearQueue(ctx context.Context) error {
-	f.clearCalls++
-	return f.err
-}
-
-func (f *fakeQueueClient) RemoveQueuePosition(ctx context.Context, position int) error {
-	f.removeCalls++
-	f.lastPosition = position
-	return f.err
-}
-
-func (f *fakeQueueClient) PlayQueuePosition(ctx context.Context, position int) error {
-	f.playCalls++
-	f.lastPosition = position
-	return f.err
-}
-
-func TestQueueListRequiresTarget(t *testing.T) {
-	flags := &rootFlags{Timeout: 2 * time.Second}
-	cmd := newQueueListCmd(flags)
-	cmd.SetArgs([]string{})
-	cmd.SetOut(newDiscardWriter())
-	cmd.SetErr(newDiscardWriter())
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err == nil {
-		t.Fatalf("expected error")
+func TestQueue(t *testing.T) {
+	t.Parallel()
+	h := newHousehold(t)
+	h.office.queue = []sonos.DIDLItem{{Title: "One"}, {Title: "Two", URI: "x://two"}}
+	if got := h.must(t, "queue", "list", "--start", "1", "--limit", "1", "--ip", h.den.ip, "--format", "tsv"); got != "2\tTwo\tx://two\n" {
+		t.Fatal(got)
 	}
-}
-
-func TestQueueListPrintsTable(t *testing.T) {
-	flags := &rootFlags{Name: "Kitchen", Timeout: 2 * time.Second}
-	cmd := newQueueListCmd(flags)
-
-	orig := newQueueClient
-	t.Cleanup(func() { newQueueClient = orig })
-
-	fc := &fakeQueueClient{
-		page: sonos.ContentPage{
-			Items: []sonos.ContentItem{
-				{Position: 1, Item: sonos.DIDLItem{Title: "Song 1", URI: "x://1"}},
-			},
-		},
+	h.must(t, "queue", "play", "2", "--ip", h.den.ip)
+	h.expect(t, "Den GetZoneGroupState", "Office Browse Q:0 1 1", "Den GetZoneGroupState", "Office GET /xml/device_description.xml", "Office SetAVTransportURI x-rincon-queue:RINCON_1#0", "Office Seek TRACK_NR 2", "Office Play")
+	h.must(t, "queue", "remove", "1", "--name", "Den")
+	if len(h.office.queue) != 1 || h.office.queue[0].Title != "Two" {
+		t.Fatal(h.office.queue)
 	}
-	newQueueClient = func(ctx context.Context, flags *rootFlags) (queueClient, error) { return fc, nil }
-
-	var out captureWriter
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	h.must(t, "queue", "clear", "--name", "Den")
+	if len(h.office.queue) != 0 {
+		t.Fatal(h.office.queue)
 	}
-	if !strings.Contains(out.String(), "POS") || !strings.Contains(out.String(), "Song 1") {
-		t.Fatalf("unexpected output: %s", out.String())
-	}
-	if fc.listCalls != 1 {
-		t.Fatalf("expected list call")
-	}
-}
-
-func TestQueuePlayCallsClient(t *testing.T) {
-	flags := &rootFlags{Name: "Kitchen", Timeout: 2 * time.Second}
-	cmd := newQueuePlayCmd(flags)
-
-	orig := newQueueClient
-	t.Cleanup(func() { newQueueClient = orig })
-
-	fc := &fakeQueueClient{}
-	newQueueClient = func(ctx context.Context, flags *rootFlags) (queueClient, error) { return fc, nil }
-
-	cmd.SetArgs([]string{"3"})
-	cmd.SetOut(newDiscardWriter())
-	cmd.SetErr(newDiscardWriter())
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if fc.playCalls != 1 || fc.lastPosition != 3 {
-		t.Fatalf("unexpected calls: %+v", fc)
-	}
-}
-
-func TestQueueRemoveCallsClient(t *testing.T) {
-	flags := &rootFlags{Name: "Kitchen", Timeout: 2 * time.Second}
-	cmd := newQueueRemoveCmd(flags)
-
-	orig := newQueueClient
-	t.Cleanup(func() { newQueueClient = orig })
-
-	fc := &fakeQueueClient{}
-	newQueueClient = func(ctx context.Context, flags *rootFlags) (queueClient, error) { return fc, nil }
-
-	cmd.SetArgs([]string{"2"})
-	cmd.SetOut(newDiscardWriter())
-	cmd.SetErr(newDiscardWriter())
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if fc.removeCalls != 1 || fc.lastPosition != 2 {
-		t.Fatalf("unexpected calls: %+v", fc)
-	}
-}
-
-func TestQueueClearCallsClient(t *testing.T) {
-	flags := &rootFlags{Name: "Kitchen", Timeout: 2 * time.Second}
-	cmd := newQueueClearCmd(flags)
-
-	orig := newQueueClient
-	t.Cleanup(func() { newQueueClient = orig })
-
-	fc := &fakeQueueClient{}
-	newQueueClient = func(ctx context.Context, flags *rootFlags) (queueClient, error) { return fc, nil }
-
-	cmd.SetArgs([]string{})
-	cmd.SetOut(newDiscardWriter())
-	cmd.SetErr(newDiscardWriter())
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if fc.clearCalls != 1 {
-		t.Fatalf("expected clear call")
-	}
-}
-
-func TestQueueClientErrorPropagates(t *testing.T) {
-	flags := &rootFlags{Name: "Kitchen", Timeout: 2 * time.Second}
-	cmd := newQueueClearCmd(flags)
-
-	orig := newQueueClient
-	t.Cleanup(func() { newQueueClient = orig })
-
-	fc := &fakeQueueClient{err: errors.New("boom")}
-	newQueueClient = func(ctx context.Context, flags *rootFlags) (queueClient, error) { return fc, nil }
-
-	cmd.SetArgs([]string{})
-	cmd.SetOut(newDiscardWriter())
-	cmd.SetErr(newDiscardWriter())
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Fatalf("expected boom, got %v", err)
-	}
+	h.reject("Browse")
+	h.fails(t, "upnp error 701", "queue", "list", "--ip", h.office.ip)
+	h.fails(t, "pos must be an integer", "queue", "play", "two", "--name", "Den")
 }

@@ -4,205 +4,89 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/appconfig"
 )
 
-var newConfigStore = func() (appconfig.Store, error) { return appconfig.NewDefaultStore() }
-
-func newConfigCmd(flags *rootFlags) *cobra.Command {
+func newConfigCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Manage local CLI defaults",
 		Long:  "Stores small, local defaults in sonoscli/config.json under your user config directory. Use sonos config path to see the full path.",
 	}
-	cmd.AddCommand(newConfigGetCmd(flags))
-	cmd.AddCommand(newConfigSetCmd(flags))
-	cmd.AddCommand(newConfigUnsetCmd(flags))
-	cmd.AddCommand(newConfigPathCmd(flags))
-	return cmd
-}
 
-func newConfigPathCmd(flags *rootFlags) *cobra.Command {
-	return &cobra.Command{
+	path := appconfig.NewStore(a.configDir).Path()
+	cmd.AddCommand(&cobra.Command{
 		Use:   "path",
 		Short: "Print the config file path",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := newConfigStore()
-			if err != nil {
-				return err
+			if a.isJSON() {
+				return writeJSON(cmd, map[string]any{"path": path})
 			}
-			if isJSON(flags) {
-				return writeJSON(cmd, map[string]any{"path": s.Path()})
-			}
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), s.Path())
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), path)
 			return nil
 		},
+	})
+	cmd.AddCommand(
+		&cobra.Command{Use: "get [key]", Short: "Get current config (or one key)", Args: cobra.MaximumNArgs(1), RunE: a.config},
+		&cobra.Command{Use: "set <key> <value>", Short: "Set a config key", Args: cobra.ExactArgs(2), RunE: a.config},
+		&cobra.Command{Use: "unset <key>", Short: "Unset a config key", Args: cobra.ExactArgs(1), RunE: a.config},
+	)
+	return cmd
+}
+
+func (a *app) config(cmd *cobra.Command, args []string) error {
+	store := appconfig.NewStore(a.configDir)
+	cfg, err := store.Load()
+	if err != nil {
+		return err
 	}
-}
-
-func newConfigGetCmd(flags *rootFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "get [key]",
-		Short: "Get current config (or one key)",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := newConfigStore()
-			if err != nil {
-				return err
-			}
-			cfg, err := s.Load()
-			if err != nil {
-				return err
-			}
-
-			if len(args) == 0 {
-				if isJSON(flags) {
-					return writeJSON(cmd, cfg)
-				}
-				printConfigPlain(cmd, cfg)
-				return nil
-			}
-
-			key := strings.TrimSpace(args[0])
-			val, ok := getConfigKey(cfg, key)
-			if !ok {
-				return errors.New("unknown key: " + key)
-			}
-			if isJSON(flags) {
-				return writeJSON(cmd, map[string]any{key: val})
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s=%s\n", key, val)
-			return nil
-		},
-	}
-}
-
-func newConfigSetCmd(flags *rootFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "set <key> <value>",
-		Short: "Set a config key",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := newConfigStore()
-			if err != nil {
-				return err
-			}
-			cfg, err := s.Load()
-			if err != nil {
-				return err
-			}
-
-			key := strings.TrimSpace(args[0])
-			value := args[1]
-			cfg, err = setConfigKey(cfg, key, value)
-			if err != nil {
-				return err
-			}
-			if err := s.Save(cfg); err != nil {
-				return err
-			}
-			return writeOK(cmd, flags, "config.set", map[string]any{"key": key, "value": value})
-		},
-	}
-}
-
-func newConfigUnsetCmd(flags *rootFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "unset <key>",
-		Short: "Unset a config key",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := newConfigStore()
-			if err != nil {
-				return err
-			}
-			cfg, err := s.Load()
-			if err != nil {
-				return err
-			}
-
-			key := strings.TrimSpace(args[0])
-			cfg, err = unsetConfigKey(cfg, key)
-			if err != nil {
-				return err
-			}
-			if err := s.Save(cfg); err != nil {
-				return err
-			}
-			return writeOK(cmd, flags, "config.unset", map[string]any{"key": key})
-		},
-	}
-}
-
-func printConfigPlain(cmd *cobra.Command, cfg appconfig.Config) {
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "defaultRoom=%s\ndefaultTimeout=%s\nformat=%s\n", cfg.DefaultRoom, cfg.DefaultTimeout, cfg.Format)
-}
-
-func getConfigKey(cfg appconfig.Config, key string) (string, bool) {
-	switch canonicalConfigKey(key) {
-	case "defaultRoom":
-		return cfg.DefaultRoom, true
-	case "defaultTimeout":
-		return cfg.DefaultTimeout, true
-	case "format":
-		return cfg.Format, true
-	default:
-		return "", false
-	}
-}
-
-func setConfigKey(cfg appconfig.Config, key, value string) (appconfig.Config, error) {
-	switch canonicalConfigKey(key) {
-	case "defaultRoom":
-		cfg.DefaultRoom = value
-		return cfg, nil
-	case "defaultTimeout":
-		d, err := time.ParseDuration(strings.TrimSpace(value))
-		if err != nil || d <= 0 {
-			return appconfig.Config{}, errors.New("invalid defaultTimeout (expected positive duration like 15s): " + value)
+	if len(args) == 0 {
+		if a.isJSON() {
+			return writeJSON(cmd, cfg)
 		}
-		cfg.DefaultTimeout = d.String()
-		return cfg, nil
-	case "format":
-		value = strings.TrimSpace(value)
-		switch strings.ToLower(value) {
-		case "", "plain", "json", "tsv":
-			cfg.Format = value
-		default:
-			return appconfig.Config{}, errors.New("invalid format (expected plain|json|tsv): " + value)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "defaultRoom=%s\ndefaultTimeout=%s\nformat=%s\n", cfg.DefaultRoom, cfg.DefaultTimeout, cfg.Format)
+		return nil
+	}
+	key := strings.TrimSpace(args[0])
+	field := map[string]*string{
+		"defaultRoom":     &cfg.DefaultRoom,
+		"default_room":    &cfg.DefaultRoom,
+		"defaultTimeout":  &cfg.DefaultTimeout,
+		"default_timeout": &cfg.DefaultTimeout,
+		"format":          &cfg.Format,
+	}[key]
+	if field == nil {
+		return errors.New("unknown key: " + key)
+	}
+	if cmd.Name() == "get" {
+		if a.isJSON() {
+			return writeJSON(cmd, map[string]any{key: *field})
 		}
-		return cfg, nil
-	default:
-		return appconfig.Config{}, errors.New("unknown key: " + key)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s=%s\n", key, *field)
+		return nil
 	}
-}
-
-func unsetConfigKey(cfg appconfig.Config, key string) (appconfig.Config, error) {
-	switch canonicalConfigKey(key) {
-	case "defaultRoom":
-		cfg.DefaultRoom = ""
-		return cfg, nil
-	case "defaultTimeout":
-		cfg.DefaultTimeout = ""
-		return cfg, nil
-	case "format":
-		cfg.Format = ""
-		return cfg, nil
-	default:
-		return appconfig.Config{}, errors.New("unknown key: " + key)
+	data := map[string]any{"key": key}
+	if cmd.Name() == "set" {
+		*field = args[1]
+		data["value"] = *field
+		normalized := cfg.Normalize()
+		switch field {
+		case &cfg.DefaultTimeout:
+			if normalized.DefaultTimeout == "" {
+				return errors.New("invalid defaultTimeout (expected positive duration like 15s): " + *field)
+			}
+		case &cfg.Format:
+			if value := strings.TrimSpace(*field); value != "" && strings.ToLower(value) != normalized.Format {
+				return errors.New("invalid format (expected plain|json|tsv): " + value)
+			}
+		}
+	} else {
+		*field = ""
 	}
-}
-
-func canonicalConfigKey(key string) string {
-	switch strings.TrimSpace(key) {
-	case "default_room":
-		return "defaultRoom"
-	case "default_timeout":
-		return "defaultTimeout"
-	default:
-		return strings.TrimSpace(key)
+	if err := store.Save(cfg); err != nil {
+		return err
 	}
+	return a.writeOK(cmd, "config."+cmd.Name(), data)
 }

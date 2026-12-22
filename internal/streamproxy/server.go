@@ -204,6 +204,10 @@ func (s *Server) handleTrackStream(w http.ResponseWriter, r *http.Request, track
 	wantICY := requestWantsICY(r)
 	streamICY := wantICY && !track.Source.IsFiniteTrack()
 	if r.Method == http.MethodHead {
+		// The speaker probes each track while a playlist is queued, which can take minutes.
+		s.mu.Lock()
+		s.lastActive = time.Now()
+		s.mu.Unlock()
 		s.writeHeaders(w, track.Source, streamICY)
 		return
 	}

@@ -10,43 +10,30 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type queueClient interface {
-	ListQueue(ctx context.Context, start, count int) (sonos.ContentPage, error)
-	ClearQueue(ctx context.Context) error
-	RemoveQueuePosition(ctx context.Context, position int) error
-	PlayQueuePosition(ctx context.Context, position int) error
-}
-
-var newQueueClient = func(ctx context.Context, flags *rootFlags) (queueClient, error) {
-	return coordinatorClient(ctx, flags)
-}
-
-func newQueueCmd(flags *rootFlags) *cobra.Command {
+func newQueueCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "queue",
 		Short: "Manage the playback queue",
 	}
-	cmd.AddCommand(newQueueListCmd(flags))
-	cmd.AddCommand(newQueueClearCmd(flags))
-	cmd.AddCommand(newQueuePlayCmd(flags))
-	cmd.AddCommand(newQueueRemoveCmd(flags))
+	cmd.AddCommand(newQueueListCmd(a))
+	cmd.AddCommand(newQueueClearCmd(a))
+	cmd.AddCommand(
+		queuePositionCmd(a, "play", "Play a queue entry (1-based)", (*sonos.Client).PlayQueuePosition),
+		queuePositionCmd(a, "remove", "Remove a queue entry (1-based)", (*sonos.Client).RemoveQueuePosition),
+	)
 	return cmd
 }
 
-func newQueueListCmd(flags *rootFlags) *cobra.Command {
+func newQueueListCmd(a *app) *cobra.Command {
 	var start int
 	var limit int
 
 	cmd := &cobra.Command{
-		Use:          "list",
-		Short:        "List queue entries",
-		SilenceUsage: true,
+		Use:   "list",
+		Short: "List queue entries",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
-				return err
-			}
 			ctx := cmd.Context()
-			c, err := newQueueClient(ctx, flags)
+			c, err := a.coordinatorClient(ctx)
 			if err != nil {
 				return err
 			}
@@ -56,7 +43,7 @@ func newQueueListCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			return writeContentPage(cmd, flags, page)
+			return a.writeContentPage(cmd, page)
 		},
 	}
 
@@ -65,66 +52,50 @@ func newQueueListCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func newQueueClearCmd(flags *rootFlags) *cobra.Command {
+func newQueueClearCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:          "clear",
-		Short:        "Clear the queue",
-		SilenceUsage: true,
+		Use:   "clear",
+		Short: "Clear the queue",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
-				return err
-			}
 			ctx := cmd.Context()
-			c, err := newQueueClient(ctx, flags)
+			c, err := a.coordinatorClient(ctx)
 			if err != nil {
 				return err
 			}
 			if err := c.ClearQueue(ctx); err != nil {
 				return err
 			}
-			return writeOK(cmd, flags, "queue.clear", nil)
+			return a.writeOK(cmd, "queue.clear", nil)
 		},
 	}
 	return cmd
 }
 
-func newQueuePlayCmd(flags *rootFlags) *cobra.Command {
-	return queuePositionCmd(flags, "play", "Play a queue entry (1-based)", queueClient.PlayQueuePosition)
-}
-
-func newQueueRemoveCmd(flags *rootFlags) *cobra.Command {
-	return queuePositionCmd(flags, "remove", "Remove a queue entry (1-based)", queueClient.RemoveQueuePosition)
-}
-
-func queuePositionCmd(flags *rootFlags, action, short string, run func(queueClient, context.Context, int) error) *cobra.Command {
+func queuePositionCmd(a *app, action, short string, run func(*sonos.Client, context.Context, int) error) *cobra.Command {
 	return &cobra.Command{
-		Use:          action + " <pos>",
-		Short:        short,
-		SilenceUsage: true,
-		Args:         cobra.ExactArgs(1),
+		Use:   action + " <pos>",
+		Short: short,
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
-				return err
-			}
 			pos, err := strconv.Atoi(args[0])
 			if err != nil {
 				return errors.New("pos must be an integer (1-based)")
 			}
 			ctx := cmd.Context()
-			c, err := newQueueClient(ctx, flags)
+			c, err := a.coordinatorClient(ctx)
 			if err != nil {
 				return err
 			}
 			if err := run(c, ctx, pos); err != nil {
 				return err
 			}
-			return writeOK(cmd, flags, "queue."+action, map[string]any{"pos": pos})
+			return a.writeOK(cmd, "queue."+action, map[string]any{"pos": pos})
 		},
 	}
 }
 
-func writeContentPage(cmd *cobra.Command, flags *rootFlags, page sonos.ContentPage) error {
-	if isJSON(flags) {
+func (a *app) writeContentPage(cmd *cobra.Command, page sonos.ContentPage) error {
+	if a.isJSON() {
 		return writeJSON(cmd, page)
 	}
 	rows := make([][]string, 0, len(page.Items))
@@ -132,5 +103,5 @@ func writeContentPage(cmd *cobra.Command, flags *rootFlags, page sonos.ContentPa
 		item := entry.Item
 		rows = append(rows, []string{strconv.Itoa(entry.Position), cmp.Or(item.Title, item.ID), item.URI})
 	}
-	return writeTable(cmd, flags, []string{"POS", "TITLE", "URI"}, rows)
+	return a.writeTable(cmd, []string{"POS", "TITLE", "URI"}, rows)
 }

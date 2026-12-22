@@ -7,10 +7,8 @@ import (
 )
 
 func TestFileSMAPITokenStore_SaveLoad(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "tokens.json")
-
-	s := &FileSMAPITokenStore{path: path}
+	t.Parallel()
+	s := NewSMAPITokenStore(t.TempDir())
 	if _, ok, err := s.Load("svc", "hh"); err != nil || ok {
 		t.Fatalf("Load missing file: ok=%v err=%v", ok, err)
 	}
@@ -47,14 +45,9 @@ func TestFileSMAPITokenStore_SaveLoad(t *testing.T) {
 	}
 }
 
-func TestNewDefaultSMAPITokenStore(t *testing.T) {
-	s, err := NewDefaultSMAPITokenStore()
-	if err != nil {
-		t.Fatalf("NewDefaultSMAPITokenStore: %v", err)
-	}
-	if s == nil || s.path == "" {
-		t.Fatalf("expected store path")
-	}
+func TestSMAPITokenStorePath(t *testing.T) {
+	t.Parallel()
+	s := NewSMAPITokenStore(t.TempDir())
 	if filepath.Base(s.path) != "smapi_tokens.json" {
 		t.Fatalf("unexpected default path: %q", s.path)
 	}

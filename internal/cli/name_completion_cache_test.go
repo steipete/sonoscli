@@ -1,41 +1,61 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-func TestStoreNameCompletions_WritesPrivateFile(t *testing.T) {
-	cacheDir := t.TempDir()
-	t.Setenv("SONOSCLI_COMPLETION_CACHE_DIR", cacheDir)
-
-	if err := storeNameCompletions(time.Now(), []string{"Kitchen"}); err != nil {
-		t.Fatalf("store cache: %v", err)
-	}
-
-	path, err := nameCompletionCachePath()
-	if err != nil {
-		t.Fatalf("cache path: %v", err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat cache file: %v", err)
-	}
-
-	// Best-effort permission assertion: on Unix-like systems the cache should not be readable by group/other.
-	if runtime.GOOS != "windows" {
-		if info.Mode().Perm()&0o077 != 0 {
-			t.Fatalf("cache file perms = %v, want no group/other bits", info.Mode().Perm())
+func TestNameCompletion(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		h := newHousehold(t)
+		calls := 0
+		h.discover = func(_ context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
+			calls++
+			if opts.Timeout != 250*time.Millisecond {
+				t.Error(opts.Timeout)
+			}
+			if calls > 1 {
+				return nil, errors.New("offline")
+			}
+			return []sonos.Device{{Name: "Office Sonos"}, {Name: "Living Room"}, {Name: "Kitchen"}, {Name: "Kitchen"}, {Name: " Office "}, {}}, nil
 		}
-		dir, err := os.Stat(filepath.Dir(path))
-		if err != nil {
-			t.Fatalf("stat cache directory: %v", err)
+		complete := func(prefix string, want ...string) {
+			t.Helper()
+			got := h.must(t, "__complete", "--timeout", "250ms", "--name", prefix)
+			if got != strings.Join(append(want, ":4", ""), "\n") {
+				t.Fatalf("complete %q = %q", prefix, got)
+			}
 		}
-		if dir.Mode().Perm() != 0o700 {
-			t.Fatalf("cache directory perms = %o, want 700", dir.Mode().Perm())
+		complete("", "Kitchen", "Living Room", "Office", "Office Sonos")
+		complete("li", "Living Room")
+		complete("Ki", "Kitchen")
+		if calls != 1 {
+			t.Fatal(calls)
 		}
-	}
+		info, err := os.Stat(filepath.Join(h.cacheDir, "name-completions.json"))
+		if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("cache %v %v", info, err)
+		}
+		<-time.After(time.Minute)
+		complete("of", "Office", "Office Sonos")
+		if calls != 2 {
+			t.Fatal("did not try to refresh stale cache")
+		}
+		h.completionDir = ""
+		complete("")
+		h.discover = func(_ context.Context, opts sonos.DiscoverOptions) ([]sonos.Device, error) {
+			return []sonos.Device{{Name: "Kitchen"}}, nil
+		}
+		complete("k", "Kitchen")
+	})
 }

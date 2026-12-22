@@ -9,6 +9,7 @@ import (
 )
 
 func TestPlanSceneApply(t *testing.T) {
+	t.Parallel()
 	member := func(uuid string) sonos.Member {
 		return sonos.Member{UUID: uuid, Name: uuid, IsVisible: uuid != "Hidden"}
 	}

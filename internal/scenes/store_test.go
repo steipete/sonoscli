@@ -9,7 +9,10 @@ func TestFileStoreCRUD(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	s := &FileStore{path: filepath.Join(dir, "scenes.json")}
+	s := NewStore(dir)
+	if s.path != filepath.Join(dir, "scenes.json") {
+		t.Fatal(s.path)
+	}
 
 	if metas, err := s.List(); err != nil || len(metas) != 0 {
 		t.Fatalf("expected empty list, got metas=%v err=%v", metas, err)

@@ -4,33 +4,20 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/jsonfile"
 )
 
-type Store interface {
-	List() ([]SceneMeta, error)
-	Get(name string) (Scene, bool, error)
-	Put(scene Scene) error
-	Delete(name string) error
+type Store struct{ path string }
+
+func NewStore(dir string) *Store {
+	return &Store{path: filepath.Join(dir, "scenes.json")}
 }
 
-type FileStore struct {
-	path string
-}
-
-func NewFileStore() (*FileStore, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return nil, err
-	}
-	return &FileStore{path: filepath.Join(dir, "sonoscli", "scenes.json")}, nil
-}
-
-func (s *FileStore) List() ([]SceneMeta, error) {
+func (s *Store) List() ([]SceneMeta, error) {
 	data, err := s.readAll()
 	if err != nil {
 		return nil, err
@@ -39,11 +26,11 @@ func (s *FileStore) List() ([]SceneMeta, error) {
 	for _, sc := range data {
 		metas = append(metas, SceneMeta{Name: sc.Name, CreatedAt: sc.CreatedAt})
 	}
-	sort.Slice(metas, func(i, j int) bool { return metas[i].Name < metas[j].Name })
+	slices.SortFunc(metas, func(a, b SceneMeta) int { return strings.Compare(a.Name, b.Name) })
 	return metas, nil
 }
 
-func (s *FileStore) Get(name string) (Scene, bool, error) {
+func (s *Store) Get(name string) (Scene, bool, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Scene{}, false, nil
@@ -56,7 +43,7 @@ func (s *FileStore) Get(name string) (Scene, bool, error) {
 	return sc, ok, nil
 }
 
-func (s *FileStore) Put(scene Scene) error {
+func (s *Store) Put(scene Scene) error {
 	scene.Name = strings.TrimSpace(scene.Name)
 	if scene.Name == "" {
 		return errors.New("scene name is required")
@@ -73,7 +60,7 @@ func (s *FileStore) Put(scene Scene) error {
 	return s.writeAll(data)
 }
 
-func (s *FileStore) Delete(name string) error {
+func (s *Store) Delete(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("scene name is required")
@@ -93,7 +80,7 @@ type fileFormat struct {
 	Scenes map[string]Scene `json:"scenes"`
 }
 
-func (s *FileStore) readAll() (map[string]Scene, error) {
+func (s *Store) readAll() (map[string]Scene, error) {
 	var ff fileFormat
 	if err := jsonfile.Read(s.path, &ff); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -107,6 +94,6 @@ func (s *FileStore) readAll() (map[string]Scene, error) {
 	return ff.Scenes, nil
 }
 
-func (s *FileStore) writeAll(data map[string]Scene) error {
+func (s *Store) writeAll(data map[string]Scene) error {
 	return jsonfile.Write(s.path, fileFormat{Scenes: data})
 }

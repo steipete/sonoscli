@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"errors"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,82 +12,103 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-func TestRootCmdAppliesConfigDefaultsToFlags(t *testing.T) {
-	orig := loadAppConfig
-	t.Cleanup(func() { loadAppConfig = orig })
-
-	loadAppConfig = func() (appconfig.Config, error) {
-		return appconfig.Config{
-			DefaultRoom: "Office",
-			Format:      "json",
-		}, nil
+func TestRootDefaults(t *testing.T) {
+	t.Parallel()
+	h := newHousehold(t)
+	if h.must(t, "--version") != "sonos "+Version+"\n" {
+		t.Fatal("wrong version")
 	}
-
-	cmd, flags, err := newRootCmd()
-	if err != nil {
-		t.Fatalf("newRootCmd: %v", err)
+	if h.flags.Timeout != sonos.DefaultTimeout {
+		t.Fatal(h.flags.Timeout)
 	}
-
-	if got := cmd.PersistentFlags().Lookup("name").DefValue; got != "Office" {
-		t.Fatalf("name default mismatch: %q", got)
+	if err := appconfig.NewStore(h.configDir).Save(appconfig.Config{DefaultRoom: "Den", DefaultTimeout: "10s", Format: "json"}); err != nil {
+		t.Fatal(err)
 	}
-	if got := cmd.PersistentFlags().Lookup("format").DefValue; got != "json" {
-		t.Fatalf("format default mismatch: %q", got)
+	out := h.must(t, "play")
+	if h.flags.Timeout != 10*time.Second || h.flags.Name != "Den" || !strings.Contains(out, h.office.ip) {
+		t.Fatalf("defaults %+v, output %s", h.flags, out)
 	}
-	if got := cmd.PersistentFlags().Lookup("timeout").DefValue; got != sonos.DefaultTimeout.String() {
-		t.Fatalf("timeout default mismatch: %q", got)
-	}
-
-	if flags.Name != "Office" {
-		t.Fatalf("flags.Name mismatch: %q", flags.Name)
-	}
-	if flags.Format != "json" {
-		t.Fatalf("flags.Format mismatch: %q", flags.Format)
-	}
-	if flags.Timeout != sonos.DefaultTimeout {
-		t.Fatalf("flags.Timeout mismatch: %s", flags.Timeout)
+	if got := h.must(t, "--name", "Kitchen", "--format", "tsv", "volume", "get"); got != "volume\t13\n" {
+		t.Fatal(got)
 	}
 }
 
-func TestRootCmdAppliesConfigDefaultTimeout(t *testing.T) {
-	orig := loadAppConfig
-	t.Cleanup(func() { loadAppConfig = orig })
-
-	loadAppConfig = func() (appconfig.Config, error) {
-		return appconfig.Config{DefaultTimeout: "10s"}, nil
+func TestExecute(t *testing.T) {
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(key, home)
 	}
-
-	cmd, flags, err := newRootCmd()
-	if err != nil {
-		t.Fatalf("newRootCmd: %v", err)
-	}
-
-	if got := cmd.PersistentFlags().Lookup("timeout").DefValue; got != "10s" {
-		t.Fatalf("timeout default mismatch: %q", got)
-	}
-	if flags.Timeout != 10*time.Second {
-		t.Fatalf("flags.Timeout mismatch: %s", flags.Timeout)
-	}
-}
-
-func TestExecuteReportsUnreadableConfig(t *testing.T) {
-	origLoad, origStderr := loadAppConfig, os.Stderr
-	t.Cleanup(func() { loadAppConfig, os.Stderr = origLoad, origStderr })
-	loadAppConfig = func() (appconfig.Config, error) {
-		return appconfig.Config{}, errors.New(`parse "/home/me/config.json": unexpected end of JSON input`)
-	}
-	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	oldArgs, oldOut, oldErr := os.Args, os.Stdout, os.Stderr
+	t.Cleanup(func() { os.Args, os.Stdout, os.Stderr = oldArgs, oldOut, oldErr })
+	capture, err := os.CreateTemp(home, "capture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = stderr.Close() }()
-	os.Stderr = stderr
-
-	if err := Execute(); err == nil {
-		t.Fatal("expected an error")
+	defer func() { _ = capture.Close() }()
+	os.Stdout, os.Stderr = capture, capture
+	os.Args = []string{"sonos", "--version"}
+	if code := Execute(); code != 0 {
+		t.Fatal(code)
 	}
-	printed, err := os.ReadFile(stderr.Name())
-	if err != nil || !strings.Contains(string(printed), "/home/me/config.json") {
-		t.Fatalf("stderr = %q, %v, want the broken file named", printed, err)
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "sonoscli", "config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Execute(); code != 1 {
+		t.Fatal(code)
+	}
+	got, err := os.ReadFile(capture.Name())
+	if err != nil || !strings.HasPrefix(string(got), "sonos "+Version+"\nError: parse ") || !strings.Contains(string(got), path) {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+func TestTargetCommandsFailBeforeNetworkWithoutTarget(t *testing.T) {
+	t.Parallel()
+	for _, line := range []string{
+		"mute get", "volume get", "volume set 10", "group volume set 10", "group mute on",
+		"play", "pause", "stop", "next", "prev", "linein", "tv", "play-uri http://example.com",
+		"play-url http://example.com", "play youtube video", "play spotify foo",
+		"queue list", "queue play 1", "queue remove 1", "queue clear", "watch", "status",
+		"favorites list", "favorites open --index 1", "group join --to Kitchen",
+		"group unjoin", "group solo", "group dissolve", "open ref", "enqueue ref",
+	} {
+		t.Run(line, func(t *testing.T) {
+			t.Parallel()
+			h := newHousehold(t)
+			h.discoverTopology = func(context.Context, sonos.TopologyOptions) (sonos.Topology, error) {
+				t.Fatal("unexpected discovery")
+				return sonos.Topology{}, nil
+			}
+			h.fails(t, "provide --ip or --name", strings.Fields(line)...)
+			h.expect(t)
+		})
+	}
+}
+
+func TestCommandErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ args, want string }{
+		{"group volume set 200", "Error: volume must be an integer from 0 to 100: \"200\"\n"},
+		{"play --format nope", "Error: invalid --format (expected plain|json|tsv): nope\n"},
+		{"play --bogus", "Error: unknown flag: --bogus\n"},
+	} {
+		h := newHousehold(t)
+		root, err := h.root()
+		if err != nil {
+			t.Fatal(err)
+		}
+		root.SetArgs(strings.Fields(tc.args))
+		root.SetErr(&h.stderr)
+		if code := execute(t.Context(), root); code != 1 || h.stderr.String() != tc.want {
+			t.Errorf("%s: %d %q", tc.args, code, h.stderr.String())
+		}
 	}
 }

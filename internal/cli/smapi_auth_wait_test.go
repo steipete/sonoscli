@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steipete/sonoscli/internal/sonos"
@@ -13,7 +14,7 @@ func TestCompleteSMAPIAuth_NoWaitAttemptsOnce(t *testing.T) {
 	t.Parallel()
 
 	calls := 0
-	_, err := completeSMAPIAuth(context.Background(), 0, func(context.Context) (sonos.SMAPITokenPair, error) {
+	_, err := completeSMAPIAuth(t.Context(), 0, func(context.Context) (sonos.SMAPITokenPair, error) {
 		calls++
 		return sonos.SMAPITokenPair{}, errors.New("smapi fault: SOAP-ENV:Server: NOT_LINKED_RETRY")
 	})
@@ -28,30 +29,32 @@ func TestCompleteSMAPIAuth_NoWaitAttemptsOnce(t *testing.T) {
 func TestCompleteSMAPIAuth_WaitRetriesUntilSuccess(t *testing.T) {
 	t.Parallel()
 
-	calls := 0
-	got, err := completeSMAPIAuth(context.Background(), 50*time.Millisecond, func(context.Context) (sonos.SMAPITokenPair, error) {
-		calls++
-		if calls < 3 {
-			return sonos.SMAPITokenPair{}, errors.New("smapi fault: SOAP-ENV:Server: NOT_LINKED_RETRY")
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		got, err := completeSMAPIAuth(t.Context(), 50*time.Millisecond, func(context.Context) (sonos.SMAPITokenPair, error) {
+			calls++
+			if calls < 3 {
+				return sonos.SMAPITokenPair{}, errors.New("smapi fault: SOAP-ENV:Server: NOT_LINKED_RETRY")
+			}
+			return sonos.SMAPITokenPair{AuthToken: "t", PrivateKey: "k"}, nil
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
-		return sonos.SMAPITokenPair{AuthToken: "t", PrivateKey: "k"}, nil
+		if got.AuthToken != "t" || got.PrivateKey != "k" {
+			t.Fatalf("unexpected token pair: %#v", got)
+		}
+		if calls != 3 {
+			t.Fatalf("expected 3 calls, got %d", calls)
+		}
 	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got.AuthToken != "t" || got.PrivateKey != "k" {
-		t.Fatalf("unexpected token pair: %#v", got)
-	}
-	if calls != 3 {
-		t.Fatalf("expected 3 calls, got %d", calls)
-	}
 }
 
 func TestCompleteSMAPIAuth_WaitStopsOnNonPendingError(t *testing.T) {
 	t.Parallel()
 
 	calls := 0
-	_, err := completeSMAPIAuth(context.Background(), 50*time.Millisecond, func(context.Context) (sonos.SMAPITokenPair, error) {
+	_, err := completeSMAPIAuth(t.Context(), 50*time.Millisecond, func(context.Context) (sonos.SMAPITokenPair, error) {
 		calls++
 		return sonos.SMAPITokenPair{}, errors.New("boom")
 	})
@@ -74,5 +77,18 @@ func TestIsSMAPIInvalidLinkCode(t *testing.T) {
 	}
 	if isSMAPIInvalidLinkCode(errors.New("smapi fault: SOAP-ENV:Server: NOT_LINKED_RETRY")) {
 		t.Fatalf("expected false for not-linked error")
+	}
+}
+
+func TestCompleteSMAPIAuth_RespectsContextCancel(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := completeSMAPIAuth(ctx, 5*time.Second, func(context.Context) (sonos.SMAPITokenPair, error) {
+		cancel()
+		return sonos.SMAPITokenPair{}, errors.New("NOT_LINKED_RETRY")
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

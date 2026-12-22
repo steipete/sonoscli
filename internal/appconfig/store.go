@@ -49,39 +49,20 @@ func isValidFormat(format string) bool {
 	}
 }
 
-type Store interface {
-	Path() string
-	Load() (Config, error)
-	Save(cfg Config) error
+type Store struct{ path string }
+
+func NewStore(dir string) *Store {
+	return &Store{path: filepath.Join(dir, "config.json")}
 }
 
-type FileStore struct {
-	path string
-}
-
-func NewFileStore(path string) (*FileStore, error) {
-	if strings.TrimSpace(path) == "" {
-		return nil, errors.New("path is required")
-	}
-	return &FileStore{path: path}, nil
-}
-
-func NewDefaultStore() (*FileStore, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return nil, err
-	}
-	return &FileStore{path: filepath.Join(dir, "sonoscli", "config.json")}, nil
-}
-
-func (s *FileStore) Path() string { return s.path }
+func (s *Store) Path() string { return s.path }
 
 type fileFormat struct {
 	Version int    `json:"version"`
 	Config  Config `json:"config"`
 }
 
-func (s *FileStore) Load() (Config, error) {
+func (s *Store) Load() (Config, error) {
 	var ff fileFormat
 	if err := jsonfile.Read(s.path, &ff); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -92,6 +73,6 @@ func (s *FileStore) Load() (Config, error) {
 	return ff.Config.Normalize(), nil
 }
 
-func (s *FileStore) Save(cfg Config) error {
+func (s *Store) Save(cfg Config) error {
 	return jsonfile.Write(s.path, fileFormat{Version: 1, Config: cfg.Normalize()})
 }

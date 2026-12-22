@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -45,26 +46,11 @@ func planSceneApply(scene scenes.Scene, top sonos.Topology, onlyUUID string) (sc
 	}
 	rooms := sceneLiveRooms(top, savedGroups)
 
-	var plan sceneApplyPlan
-	_, onlyInScene := savedGroups[onlyUUID]
-	for _, device := range scene.Devices {
-		_, saved := savedGroups[device.UUID]
-		if onlyUUID != "" {
-			saved = device.UUID == onlyUUID
-			onlyInScene = onlyInScene || saved
-		}
-		if room, live := rooms[device.UUID]; saved && live {
-			plan.levels = append(plan.levels, sceneLevelChange{ip: room.IP, device: device})
-		}
+	levels, err := sceneLevels(scene, rooms, savedGroups, onlyUUID)
+	if err != nil {
+		return sceneApplyPlan{}, err
 	}
-	if onlyUUID != "" && !onlyInScene {
-		name := rooms[onlyUUID].Name
-		if name == "" {
-			name = onlyUUID
-		}
-		return sceneApplyPlan{}, fmt.Errorf("room %q is not part of scene %q", name, scene.Name)
-	}
-
+	plan := sceneApplyPlan{levels: levels}
 	for _, uuid := range slices.Sorted(maps.Keys(rooms)) {
 		if onlyUUID != "" && uuid != onlyUUID {
 			continue
@@ -124,16 +110,7 @@ func sceneLiveRooms(top sonos.Topology, savedGroups map[string]scenes.SceneGroup
 		}
 	}
 	for _, group := range top.Groups {
-		visible := 0
-		hasUnsavedMembers := false
-		for _, member := range group.Members {
-			if member.IsVisible && member.UUID != "" {
-				visible++
-				if _, saved := savedGroups[member.UUID]; !saved {
-					hasUnsavedMembers = true
-				}
-			}
-		}
+		visible, hasUnsavedMembers := groupMembership(group, savedGroups)
 		for _, member := range group.Members {
 			if member.IsVisible && member.UUID != "" {
 				rooms[member.UUID] = sceneLiveRoom{
@@ -146,4 +123,40 @@ func sceneLiveRooms(top sonos.Topology, savedGroups map[string]scenes.SceneGroup
 		}
 	}
 	return rooms
+}
+
+func sceneLevels(scene scenes.Scene, rooms map[string]sceneLiveRoom, savedGroups map[string]scenes.SceneGroup, onlyUUID string) ([]sceneLevelChange, error) {
+	var levels []sceneLevelChange
+	_, onlyInScene := savedGroups[onlyUUID]
+	for _, device := range scene.Devices {
+		_, saved := savedGroups[device.UUID]
+		if onlyUUID != "" {
+			saved = device.UUID == onlyUUID
+			onlyInScene = onlyInScene || saved
+		}
+		if room, live := rooms[device.UUID]; saved && live {
+			levels = append(levels, sceneLevelChange{ip: room.IP, device: device})
+		}
+	}
+	if onlyUUID != "" && !onlyInScene {
+		name := cmp.Or(rooms[onlyUUID].Name, onlyUUID)
+		return nil, fmt.Errorf("room %q is not part of scene %q", name, scene.Name)
+	}
+
+	return levels, nil
+}
+
+func groupMembership(group sonos.Group, savedGroups map[string]scenes.SceneGroup) (int, bool) {
+	visible := 0
+	hasUnsavedMembers := false
+	for _, member := range group.Members {
+		if member.IsVisible && member.UUID != "" {
+			visible++
+			if _, saved := savedGroups[member.UUID]; !saved {
+				hasUnsavedMembers = true
+			}
+		}
+	}
+
+	return visible, hasUnsavedMembers
 }

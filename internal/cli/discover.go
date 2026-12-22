@@ -8,7 +8,7 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-func newDiscoverCmd(flags *rootFlags) *cobra.Command {
+func newDiscoverCmd(a *app) *cobra.Command {
 	var all bool
 	cmd := &cobra.Command{
 		Use:   "discover",
@@ -16,8 +16,8 @@ func newDiscoverCmd(flags *rootFlags) *cobra.Command {
 		Long:  "Queries SSDP responders for the zone topology and selects the view speakers agree on. Falls back to a local subnet scan, then to SSDP device descriptions if topology is unavailable.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			devices, err := sonosDiscover(ctx, sonos.DiscoverOptions{
-				Timeout:          flags.Timeout,
+			devices, err := a.discover(ctx, sonos.DiscoverOptions{
+				Timeout:          a.flags.Timeout,
 				IncludeInvisible: all,
 			})
 			if err != nil {
@@ -28,14 +28,14 @@ func newDiscoverCmd(flags *rootFlags) *cobra.Command {
 				devices = []sonos.Device{}
 			}
 
-			if isJSON(flags) {
+			if a.isJSON() {
 				return writeJSON(cmd, devices)
 			}
 			if len(devices) == 0 {
 				return errors.New("no speakers found (try increasing --timeout)")
 			}
 			for _, d := range devices {
-				if isTSV(flags) {
+				if a.isTSV() {
 					if err := writeTSVRow(cmd.OutOrStdout(), d.Name, d.IP, d.UDN); err != nil {
 						return err
 					}

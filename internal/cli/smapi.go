@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +15,7 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-func newSMAPICmd(flags *rootFlags) *cobra.Command {
+func newSMAPICmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "smapi",
 		Short: "Sonos music-service browsing/search via SMAPI",
@@ -24,11 +23,11 @@ func newSMAPICmd(flags *rootFlags) *cobra.Command {
 			"Some services require a one-time DeviceLink/AppLink authentication flow before search works.",
 	}
 
-	cmd.AddCommand(newSMAPIServicesCmd(flags))
-	cmd.AddCommand(newSMAPICategoriesCmd(flags))
-	cmd.AddCommand(newSMAPIBrowseCmd(flags))
-	cmd.AddCommand(newSMAPIAuthCmd(flags)) // kept for backwards-compat; hidden below
-	cmd.AddCommand(newSMAPISearchCmd(flags))
+	cmd.AddCommand(newSMAPIServicesCmd(a))
+	cmd.AddCommand(newSMAPICategoriesCmd(a))
+	cmd.AddCommand(newSMAPIBrowseCmd(a))
+	cmd.AddCommand(newSMAPIAuthCmd(a)) // kept for backwards-compat; hidden below
+	cmd.AddCommand(newSMAPISearchCmd(a))
 	return cmd
 }
 
@@ -37,48 +36,54 @@ type smapiTarget struct {
 	coordinatorIP string
 }
 
-func resolveSMAPITarget(ctx context.Context, flags *rootFlags) (smapiTarget, error) {
-	if flags.target() != "" {
-		ip, coordinatorIP, err := resolveRoomIPs(ctx, flags)
+func (a *app) resolveSMAPITarget(ctx context.Context) (smapiTarget, error) {
+	if a.target() != "" {
+		ip, coordinatorIP, err := a.resolveRoomIPs(ctx)
 		if err != nil {
 			return smapiTarget{}, err
 		}
-		return smapiTarget{newSonosClient(ip, flags.Timeout), coordinatorIP}, nil
+		return smapiTarget{a.newClient(ip, a.flags.Timeout), coordinatorIP}, nil
 	}
 
-	top, err := discoverTopology(ctx, sonos.TopologyOptions{
-		Timeout: flags.Timeout,
+	top, err := a.discoverTopology(ctx, sonos.TopologyOptions{
+		Timeout: a.flags.Timeout,
 		Match:   func(sonos.Topology) bool { return true },
 	})
 	if err != nil {
 		return smapiTarget{}, err
 	}
-	return smapiTarget{speaker: newSonosClient(top.ResponderIP, flags.Timeout)}, nil
+	return smapiTarget{speaker: a.newClient(top.ResponderIP, a.flags.Timeout)}, nil
 }
 
-func connectSMAPI(ctx context.Context, speaker *sonos.Client, serviceName string) (*sonos.SMAPIClient, error) {
-	services, err := speaker.ListAvailableServices(ctx)
+type smapiSession struct {
+	*sonos.SMAPIClient
+	speakerIP, coordinatorIP string
+}
+
+func (a *app) smapi(ctx context.Context, serviceName string) (smapiSession, error) {
+	target, err := a.resolveSMAPITarget(ctx)
 	if err != nil {
-		return nil, err
+		return smapiSession{}, err
+	}
+	services, err := target.speaker.ListAvailableServices(ctx)
+	if err != nil {
+		return smapiSession{}, err
 	}
 	svc, err := findServiceByName(services, serviceName)
 	if err != nil {
-		return nil, err
+		return smapiSession{}, err
 	}
-	store, err := newSMAPITokenStore()
-	if err != nil {
-		return nil, err
-	}
-	return sonos.NewSMAPIClient(ctx, speaker, svc, store)
+	sm, err := sonos.NewSMAPIClient(ctx, target.speaker, svc, sonos.NewSMAPITokenStore(a.configDir))
+	return smapiSession{sm, target.speaker.IP, target.coordinatorIP}, err
 }
 
-func newSMAPIServicesCmd(flags *rootFlags) *cobra.Command {
+func newSMAPIServicesCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:   "services",
 		Short: "List available Sonos music services",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			target, err := resolveSMAPITarget(ctx, flags)
+			target, err := a.resolveSMAPITarget(ctx)
 			if err != nil {
 				return err
 			}
@@ -86,11 +91,11 @@ func newSMAPIServicesCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sort.Slice(services, func(i, j int) bool {
-				return strings.ToLower(services[i].Name) < strings.ToLower(services[j].Name)
+			slices.SortFunc(services, func(a, b sonos.MusicServiceDescriptor) int {
+				return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 			})
 
-			if isJSON(flags) {
+			if a.isJSON() {
 				return writeJSON(cmd, map[string]any{
 					"speakerIP": target.speaker.IP,
 					"services":  services,
@@ -101,37 +106,32 @@ func newSMAPIServicesCmd(flags *rootFlags) *cobra.Command {
 			for _, s := range services {
 				rows = append(rows, []string{s.Name, string(s.Auth), s.ID, s.ServiceType, s.SecureURI})
 			}
-			return writeTable(cmd, flags, []string{"NAME", "AUTH", "ID", "SERVICETYPE", "SECURE_URI"}, rows)
+			return a.writeTable(cmd, []string{"NAME", "AUTH", "ID", "SERVICETYPE", "SECURE_URI"}, rows)
 		},
 	}
 }
 
-func newSMAPICategoriesCmd(flags *rootFlags) *cobra.Command {
+func newSMAPICategoriesCmd(a *app) *cobra.Command {
 	var serviceName string
 	cmd := &cobra.Command{
 		Use:   "categories",
 		Short: "List SMAPI search categories for a service",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			target, err := resolveSMAPITarget(ctx, flags)
+			sm, err := a.smapi(ctx, serviceName)
 			if err != nil {
 				return err
 			}
-			speaker := target.speaker
-			sm, err := connectSMAPI(ctx, speaker, serviceName)
-			if err != nil {
-				return err
-			}
-			svc := sm.Service
+
 			cats, err := sm.SearchCategories(ctx)
 			if err != nil {
 				return err
 			}
 
-			if isJSON(flags) {
+			if a.isJSON() {
 				return writeJSON(cmd, map[string]any{
-					"speakerIP":   speaker.IP,
-					"serviceName": svc.Name,
+					"speakerIP":   sm.speakerIP,
+					"serviceName": sm.Service.Name,
 					"categories":  cats,
 				})
 			}
@@ -139,21 +139,21 @@ func newSMAPICategoriesCmd(flags *rootFlags) *cobra.Command {
 			for _, c := range cats {
 				rows = append(rows, []string{c})
 			}
-			return writeTable(cmd, flags, nil, rows)
+			return a.writeTable(cmd, nil, rows)
 		},
 	}
 	cmd.Flags().StringVar(&serviceName, "service", "Spotify", "Music service name (as shown in `sonos smapi services`)")
 	return cmd
 }
 
-func newSMAPIAuthCmd(flags *rootFlags) *cobra.Command {
+func newSMAPIAuthCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "auth",
 		Short:  "Authenticate a Sonos music service (DeviceLink/AppLink)",
 		Hidden: true, // use `sonos auth smapi ...`
 	}
-	cmd.AddCommand(newSMAPIAuthBeginCmd(flags))
-	cmd.AddCommand(newSMAPIAuthCompleteCmd(flags))
+	cmd.AddCommand(newSMAPIAuthBeginCmd(a))
+	cmd.AddCommand(newSMAPIAuthCompleteCmd(a))
 	return cmd
 }
 
@@ -182,48 +182,43 @@ func findServiceByName(services []sonos.MusicServiceDescriptor, name string) (so
 		for _, m := range matches {
 			names = append(names, m.Name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		return sonos.MusicServiceDescriptor{}, fmt.Errorf("ambiguous --service %q; matches: %s", name, strings.Join(names, ", "))
 	}
 	return sonos.MusicServiceDescriptor{}, errors.New("service not found: " + name)
 }
 
-func newSMAPIAuthBeginCmd(flags *rootFlags) *cobra.Command {
+func newSMAPIAuthBeginCmd(a *app) *cobra.Command {
 	var serviceName string
 	cmd := &cobra.Command{
 		Use:   "begin",
 		Short: "Start a music-service linking flow",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			target, err := resolveSMAPITarget(ctx, flags)
+			sm, err := a.smapi(ctx, serviceName)
 			if err != nil {
 				return err
 			}
-			speaker := target.speaker
-			sm, err := connectSMAPI(ctx, speaker, serviceName)
-			if err != nil {
-				return err
-			}
-			svc := sm.Service
+
 			res, err := sm.BeginAuthentication(ctx)
 			if err != nil {
 				return err
 			}
 
-			if isJSON(flags) {
+			if a.isJSON() {
 				return writeJSON(cmd, map[string]any{
-					"speakerIP": speaker.IP,
-					"service":   svc,
+					"speakerIP": sm.speakerIP,
+					"service":   sm.Service,
 					"auth":      res,
 				})
 			}
 
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Service: %s\n", svc.Name)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Service: %s\n", sm.Service.Name)
 			if res.RegURL != "" && res.LinkCode != "" {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Open this URL and link your account:\n  %s\n", res.RegURL)
-				completeCmd := fmt.Sprintf("sonos auth smapi complete --service %q --code %s --wait 5m", svc.Name, res.LinkCode)
+				completeCmd := fmt.Sprintf("sonos auth smapi complete --service %q --code %s --wait 5m", sm.Service.Name, res.LinkCode)
 				if res.LinkDeviceID != "" {
-					completeCmd += fmt.Sprintf(" --link-device-id %s", res.LinkDeviceID)
+					completeCmd += " --link-device-id " + res.LinkDeviceID
 				}
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Then run:\n  %s\n", completeCmd)
 				return nil
@@ -240,7 +235,7 @@ func newSMAPIAuthBeginCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func newSMAPIAuthCompleteCmd(flags *rootFlags) *cobra.Command {
+func newSMAPIAuthCompleteCmd(a *app) *cobra.Command {
 	var (
 		serviceName  string
 		linkCode     string
@@ -252,32 +247,17 @@ func newSMAPIAuthCompleteCmd(flags *rootFlags) *cobra.Command {
 		Short: "Complete a music-service linking flow and store tokens",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			target, err := resolveSMAPITarget(ctx, flags)
+			sm, err := a.smapi(ctx, serviceName)
 			if err != nil {
 				return err
 			}
-			speaker := target.speaker
-			sm, err := connectSMAPI(ctx, speaker, serviceName)
-			if err != nil {
-				return err
-			}
-			svc := sm.Service
+
 			attempts := 0
-			printedWaitHint := false
 			pair, err := completeSMAPIAuth(ctx, wait, func(ctx context.Context) (sonos.SMAPITokenPair, error) {
 				attempts++
 				pair, err := sm.CompleteAuthentication(ctx, linkCode, linkDeviceID)
-				if wait > 0 && !isJSON(flags) && isSMAPILinkPending(err) {
-					if !printedWaitHint {
-						_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Waiting for linking to complete...")
-						printedWaitHint = true
-					}
-					// Don't spam; add a dot per retry and a newline occasionally.
-					if attempts%10 == 0 {
-						_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Still waiting...")
-					} else {
-						_, _ = fmt.Fprint(cmd.ErrOrStderr(), ".")
-					}
+				if wait > 0 && !a.isJSON() && isSMAPILinkPending(err) {
+					writeWaitHint(cmd, attempts)
 				}
 				return pair, err
 			})
@@ -288,14 +268,14 @@ func newSMAPIAuthCompleteCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			if printedWaitHint {
+			if attempts > 1 && !a.isJSON() {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr())
 			}
 
-			if isJSON(flags) {
+			if a.isJSON() {
 				return writeJSON(cmd, map[string]any{
-					"speakerIP": speaker.IP,
-					"service":   svc,
+					"speakerIP": sm.speakerIP,
+					"service":   sm.Service,
 					"token":     pair,
 				})
 			}
@@ -344,11 +324,7 @@ func completeSMAPIAuth(
 
 		slog.Debug("smapi auth: waiting for link completion", "err", err.Error())
 
-		sleep := interval
-		if remaining := deadline.Sub(now); remaining < sleep {
-			sleep = remaining
-		}
-		timer := time.NewTimer(sleep)
+		timer := time.NewTimer(min(interval, deadline.Sub(now)))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -376,51 +352,46 @@ func isSMAPIInvalidLinkCode(err error) bool {
 	return strings.Contains(strings.ToLower(msg), "invalid linkcode")
 }
 
-type smapiSelection struct {
+type resultSelection struct {
 	open, enqueue bool
 	index         int
 }
 
-func (s *smapiSelection) bind(cmd *cobra.Command, indexHelp string) {
+func (s *resultSelection) bind(cmd *cobra.Command, indexHelp string) {
 	cmd.Flags().BoolVar(&s.open, "open", false, "Open the selected result on Sonos (requires --name/--ip)")
 	cmd.Flags().BoolVar(&s.enqueue, "enqueue", false, "Enqueue the selected result on Sonos (requires --name/--ip)")
 	cmd.Flags().IntVar(&s.index, "index", 1, indexHelp)
 }
 
-func (s smapiSelection) validate(flags *rootFlags) error {
+func (s resultSelection) validate(hasTarget bool) error {
 	if s.open && s.enqueue {
 		return errors.New("use only one of --open or --enqueue")
 	}
-	if (s.open || s.enqueue) && flags.target() == "" {
+	if (s.open || s.enqueue) && !hasTarget {
 		return errors.New("--open/--enqueue require --ip or --name")
 	}
 	return nil
 }
 
-func newSMAPISearchCmd(flags *rootFlags) *cobra.Command {
+func newSMAPISearchCmd(a *app) *cobra.Command {
 	var (
 		serviceName string
 		category    string
 		limit       int
-		selection   smapiSelection
+		selection   resultSelection
 	)
 
 	cmd := &cobra.Command{
-		Use:          "search <query>",
-		Short:        "Search a Sonos music service (SMAPI)",
-		Long:         "Searches a music service via Sonos SMAPI without Spotify Web API credentials.",
-		Args:         cobra.MinimumNArgs(1),
-		SilenceUsage: true,
+		Use:   "search <query>",
+		Short: "Search a Sonos music service (SMAPI)",
+		Long:  "Searches a music service via Sonos SMAPI without Spotify Web API credentials.",
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := selection.validate(flags); err != nil {
+			if err := selection.validate(a.target() != ""); err != nil {
 				return err
 			}
 			ctx := cmd.Context()
-			target, err := resolveSMAPITarget(ctx, flags)
-			if err != nil {
-				return err
-			}
-			sm, err := connectSMAPI(ctx, target.speaker, serviceName)
+			sm, err := a.smapi(ctx, serviceName)
 			if err != nil {
 				return err
 			}
@@ -431,7 +402,7 @@ func newSMAPISearchCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			items := slices.Concat(res.MediaMetadata, res.MediaCollection)
-			return selection.finish(cmd, flags, target, sm.Service, items, map[string]any{
+			return selection.finish(cmd, a, sm, items, map[string]any{
 				"category": category, "query": query, "result": res,
 			})
 		},
@@ -445,30 +416,25 @@ func newSMAPISearchCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func newSMAPIBrowseCmd(flags *rootFlags) *cobra.Command {
+func newSMAPIBrowseCmd(a *app) *cobra.Command {
 	var (
 		serviceName string
 		id          string
 		limit       int
 		recursive   bool
-		selection   smapiSelection
+		selection   resultSelection
 	)
 
 	cmd := &cobra.Command{
-		Use:          "browse",
-		Short:        "Browse a music-service container (SMAPI getMetadata)",
-		Long:         "Browses a music service via SMAPI getMetadata. Use `--id root` for the root container, then drill down by passing a returned id.",
-		SilenceUsage: true,
+		Use:   "browse",
+		Short: "Browse a music-service container (SMAPI getMetadata)",
+		Long:  "Browses a music service via SMAPI getMetadata. Use `--id root` for the root container, then drill down by passing a returned id.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := selection.validate(flags); err != nil {
+			if err := selection.validate(a.target() != ""); err != nil {
 				return err
 			}
 			ctx := cmd.Context()
-			target, err := resolveSMAPITarget(ctx, flags)
-			if err != nil {
-				return err
-			}
-			sm, err := connectSMAPI(ctx, target.speaker, serviceName)
+			sm, err := a.smapi(ctx, serviceName)
 			if err != nil {
 				return err
 			}
@@ -478,7 +444,7 @@ func newSMAPIBrowseCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			items := slices.Concat(res.MediaCollection, res.MediaMetadata)
-			return selection.finish(cmd, flags, target, sm.Service, items, map[string]any{
+			return selection.finish(cmd, a, sm, items, map[string]any{
 				"browse": res,
 			})
 		},
@@ -493,66 +459,88 @@ func newSMAPIBrowseCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func (s smapiSelection) finish(cmd *cobra.Command, flags *rootFlags, target smapiTarget, svc sonos.MusicServiceDescriptor,
+func (s resultSelection) finish(cmd *cobra.Command, a *app, sm smapiSession,
 	items []sonos.SMAPIItem, result map[string]any,
 ) error {
-	if len(items) == 0 {
-		return errors.New("no results")
+	index, err := s.position(len(items))
+	if err != nil {
+		return err
 	}
 	if s.open || s.enqueue {
-		index := max(s.index, 1)
-		if index > len(items) {
-			return fmt.Errorf("--index %d out of range (got %d results)", index, len(items))
-		}
-		selected := items[index-1]
-		if err := openSMAPISelection(cmd.Context(), target.coordinatorIP, flags.Timeout, svc, selected, s.open); err != nil {
+		selected := items[index]
+		if err := a.openSMAPISelection(cmd.Context(), sm.coordinatorIP, sm.Service, selected, s.open); err != nil {
 			return err
 		}
 		result["selected"] = selected
 		result["action"] = map[string]any{"enqueue": !selected.IsRadio(), "playNow": s.open}
 	}
-	if isJSON(flags) {
-		result["speakerIP"] = target.speaker.IP
-		result["service"] = svc
+	if a.isJSON() {
+		result["speakerIP"] = sm.speakerIP
+		result["service"] = sm.Service
 		return writeJSON(cmd, result)
 	}
-	return writeSMAPIItems(cmd, flags, items)
+	return a.writeSMAPIItems(cmd, items)
 }
 
-func writeSMAPIItems(cmd *cobra.Command, flags *rootFlags, items []sonos.SMAPIItem) error {
+func (a *app) writeSMAPIItems(cmd *cobra.Command, items []sonos.SMAPIItem) error {
 	rows := make([][]string, 0, len(items))
 	for i, item := range items {
-		title := item.Title
-		if title == "" {
-			title = item.Summary
-		}
+		title := cmp.Or(item.Title, item.Summary)
 		rows = append(rows, []string{strconv.Itoa(i + 1), item.ItemType, title, item.ID})
 	}
-	return writeTable(cmd, flags, []string{"INDEX", "TYPE", "TITLE", "ID"}, rows)
+	return a.writeTable(cmd, []string{"INDEX", "TYPE", "TITLE", "ID"}, rows)
 }
 
-func openSMAPISelection(ctx context.Context, coordinatorIP string, timeout time.Duration, svc sonos.MusicServiceDescriptor, selected sonos.SMAPIItem, playNow bool) error {
+func (a *app) openSMAPISelection(ctx context.Context, coordinatorIP string, svc sonos.MusicServiceDescriptor, selected sonos.SMAPIItem, playNow bool) error {
 	isRadio := selected.IsRadio()
 	if isRadio && !playNow {
 		return fmt.Errorf("radio station %q cannot be enqueued, use --open", cmp.Or(selected.Title, selected.ID))
 	}
-	c := newSonosClient(coordinatorIP, timeout)
+	c := a.newClient(coordinatorIP, a.flags.Timeout)
 	if isRadio {
 		return c.PlaySMAPIRadio(ctx, svc, selected)
 	}
 	ref := strings.TrimSpace(selected.ID)
 	title := strings.TrimSpace(selected.Title)
+	opts := sonos.EnqueueOptions{Title: title, PlayNow: playNow}
 	if _, ok := sonos.ParseSpotifyRef(ref); ok {
-		_, err := c.EnqueueSpotify(ctx, ref, sonos.EnqueueOptions{
-			Title:   title,
-			PlayNow: playNow,
-		})
+		_, err := c.EnqueueSpotify(ctx, ref, opts)
 		return err
 	}
 
-	_, err := c.EnqueueSMAPIItem(ctx, svc, selected, sonos.EnqueueOptions{
-		Title:   title,
-		PlayNow: playNow,
-	})
+	_, err := c.EnqueueSMAPIItem(ctx, svc, selected, opts)
 	return err
+}
+
+func (s resultSelection) position(count int) (int, error) {
+	if !s.open && !s.enqueue && count > 0 {
+		return 0, nil
+	}
+	return resultIndex(max(s.index, 1), count, 1)
+}
+
+func resultIndex(index, count, base int) (int, error) {
+	if count == 0 {
+		return 0, errors.New("no results")
+	}
+	pos := index - base
+	if pos < count {
+		return pos, nil
+	}
+	if base == 0 {
+		return 0, fmt.Errorf("--index %d out of range (results=%d)", index, count)
+	}
+	return 0, fmt.Errorf("--index %d out of range (got %d results)", index, count)
+}
+
+func writeWaitHint(cmd *cobra.Command, attempts int) {
+	if attempts == 1 {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Waiting for linking to complete...")
+	}
+	// Don't spam; add a dot per retry and a newline occasionally.
+	if attempts%10 == 0 {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Still waiting...")
+	} else {
+		_, _ = fmt.Fprint(cmd.ErrOrStderr(), ".")
+	}
 }

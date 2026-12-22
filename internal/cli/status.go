@@ -10,18 +10,6 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type statusClient interface {
-	GetDeviceDescription(ctx context.Context) (sonos.Device, error)
-	GetTransportInfo(ctx context.Context) (sonos.TransportInfo, error)
-	GetPositionInfo(ctx context.Context) (sonos.PositionInfo, error)
-	GetVolume(ctx context.Context) (int, error)
-	GetMute(ctx context.Context) (bool, error)
-}
-
-var newStatusClient = func(ctx context.Context, flags *rootFlags) (statusClient, error) {
-	return coordinatorClient(ctx, flags)
-}
-
 type statusOutput struct {
 	Device      sonos.Device        `json:"device"`
 	Transport   sonos.TransportInfo `json:"transport"`
@@ -32,19 +20,15 @@ type statusOutput struct {
 	Mute        bool                `json:"mute"`
 }
 
-func newStatusCmd(flags *rootFlags) *cobra.Command {
+func newStatusCmd(a *app) *cobra.Command {
 	return &cobra.Command{
-		Use:          "status",
-		Aliases:      []string{"now"},
-		Short:        "Show current playback status",
-		Long:         "Prints coordinator status (transport state, track URI, time, volume/mute). Parses TrackMetaData when available to show title/artist/album/album art. Use --format json for machine-readable output.",
-		SilenceUsage: true,
+		Use:     "status",
+		Aliases: []string{"now"},
+		Short:   "Show current playback status",
+		Long:    "Prints coordinator status (transport state, track URI, time, volume/mute). Parses TrackMetaData when available to show title/artist/album/album art. Use --format json for machine-readable output.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
-				return err
-			}
 			ctx := cmd.Context()
-			c, err := newStatusClient(ctx, flags)
+			c, err := a.coordinatorClient(ctx)
 			if err != nil {
 				return err
 			}
@@ -79,18 +63,18 @@ func newStatusCmd(flags *rootFlags) *cobra.Command {
 				out.NowPlaying = &np
 				out.AlbumArtURL = sonos.AlbumArtURL(out.Device.IP, np.AlbumArtURI)
 			}
-			if isJSON(flags) {
+			if a.isJSON() {
 				return writeJSON(cmd, out)
 			}
-			return writeStatus(cmd, flags, out)
+			return a.writeStatus(cmd, out)
 		},
 	}
 }
 
-func writeStatus(cmd *cobra.Command, flags *rootFlags, out statusOutput) error {
+func (a *app) writeStatus(cmd *cobra.Command, out statusOutput) error {
 	speaker := out.Device.Name
 	elapsed := out.Position.RelTime
-	if !isTSV(flags) {
+	if !a.isTSV() {
 		speaker += " (" + out.Device.IP + ")"
 		elapsed += " / " + out.Position.TrackDuration
 	}
@@ -123,7 +107,7 @@ func writeStatus(cmd *cobra.Command, flags *rootFlags, out statusOutput) error {
 		if field.omitEmpty && field.value == "" {
 			continue
 		}
-		if isTSV(flags) {
+		if a.isTSV() {
 			if _, err := fmt.Fprintf(w, "%s\t%s\n", field.key, tsvCell.Replace(field.value)); err != nil {
 				return err
 			}

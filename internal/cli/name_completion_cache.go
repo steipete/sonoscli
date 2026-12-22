@@ -1,12 +1,15 @@
 package cli
 
 import (
-	"errors"
-	"os"
+	"context"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/jsonfile"
+	"github.com/steipete/sonoscli/internal/sonos"
 )
 
 const nameCompletionCacheTTL = 30 * time.Second
@@ -16,53 +19,49 @@ type nameCompletionCacheFile struct {
 	Names     []string  `json:"names"`
 }
 
-func readNameCompletionCacheFile() (nameCompletionCacheFile, bool) {
-	path, err := nameCompletionCachePath()
-	if err != nil {
-		return nameCompletionCacheFile{}, false
+func (a *app) completeName(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
+	names := a.roomNames(cmd.Context())
+	prefix = strings.ToLower(strings.TrimSpace(prefix))
+	filtered := make([]string, 0, len(names))
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name != "" && strings.HasPrefix(strings.ToLower(name), prefix) {
+			filtered = append(filtered, name)
+		}
 	}
+	slices.Sort(filtered)
+	return slices.Compact(filtered), cobra.ShellCompDirectiveNoFileComp
+}
 
+func (a *app) roomNames(ctx context.Context) []string {
+	now := time.Now()
 	var cache nameCompletionCacheFile
-	if err := jsonfile.Read(path, &cache); err != nil {
-		return nameCompletionCacheFile{}, false
+	path := filepath.Join(a.completionDir, "name-completions.json")
+	if a.completionDir != "" && jsonfile.Read(path, &cache) == nil && !cache.UpdatedAt.IsZero() && len(cache.Names) > 0 {
+		if now.Sub(cache.UpdatedAt) <= nameCompletionCacheTTL {
+			return cache.Names
+		}
+	} else {
+		cache.Names = nil
 	}
-	if cache.UpdatedAt.IsZero() || len(cache.Names) == 0 {
-		return nameCompletionCacheFile{}, false
+	timeout := a.flags.Timeout
+	if timeout <= 0 || timeout > time.Second {
+		timeout = time.Second
 	}
-
-	return cache, true
-}
-
-func cachedNameCompletions(now time.Time) ([]string, bool) {
-	cache, ok := readNameCompletionCacheFile()
-	if !ok {
-		return nil, false
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	devs, err := a.discover(ctx, sonos.DiscoverOptions{Timeout: timeout})
+	if err != nil || len(devs) == 0 {
+		return cache.Names // Stale names are better than no completions.
 	}
-	if now.Sub(cache.UpdatedAt) > nameCompletionCacheTTL {
-		return nil, false
+	names := make([]string, 0, len(devs))
+	for _, d := range devs {
+		if name := strings.TrimSpace(d.Name); name != "" {
+			names = append(names, name)
+		}
 	}
-	return cache.Names, true
-}
-
-func storeNameCompletions(now time.Time, names []string) error {
-	if len(names) == 0 {
-		return errors.New("no names")
+	if a.completionDir != "" && len(names) > 0 {
+		_ = jsonfile.Write(path, nameCompletionCacheFile{UpdatedAt: now, Names: names})
 	}
-	path, err := nameCompletionCachePath()
-	if err != nil {
-		return err
-	}
-
-	return jsonfile.Write(path, nameCompletionCacheFile{UpdatedAt: now, Names: names})
-}
-
-func nameCompletionCachePath() (string, error) {
-	if override := os.Getenv("SONOSCLI_COMPLETION_CACHE_DIR"); override != "" {
-		return filepath.Join(override, "sonoscli", "name-completions.json"), nil
-	}
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "sonoscli", "name-completions.json"), nil
+	return names
 }

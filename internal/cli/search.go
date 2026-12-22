@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -12,44 +11,31 @@ import (
 	"github.com/steipete/sonoscli/internal/spotify"
 )
 
-type spotifySearcher interface {
-	Search(ctx context.Context, query string, typ spotify.SearchType, limit int, market string) ([]spotify.Result, error)
-}
-
-type sonosEnqueuer interface {
-	EnqueueSpotify(ctx context.Context, input string, opts sonos.EnqueueOptions) (int, error)
-}
-
-var newSpotifySearcher = func(flags *rootFlags, clientID, clientSecret string) (spotifySearcher, error) {
-	if strings.TrimSpace(clientID) != "" && strings.TrimSpace(clientSecret) != "" {
-		return spotify.New(strings.TrimSpace(clientID), strings.TrimSpace(clientSecret), nil), nil
+func (a *app) spotify(clientID, clientSecret string) (*spotify.Client, error) {
+	clientID, clientSecret = strings.TrimSpace(clientID), strings.TrimSpace(clientSecret)
+	if clientID != "" && clientSecret != "" {
+		return spotify.New(clientID, clientSecret, a.spotifyHTTP), nil
 	}
-	return spotify.NewFromEnv(nil)
+	return spotify.NewFromEnv(a.spotifyHTTP)
 }
 
-var newSonosEnqueuer = func(ctx context.Context, flags *rootFlags) (sonosEnqueuer, error) {
-	return coordinatorClient(ctx, flags)
-}
-
-func newSearchCmd(flags *rootFlags) *cobra.Command {
+func newSearchCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "search",
 		Short: "Search for Spotify items",
 	}
-	cmd.AddCommand(newSearchSpotifyCmd(flags))
+	cmd.AddCommand(newSearchSpotifyCmd(a))
 	return cmd
 }
 
-func newSearchSpotifyCmd(flags *rootFlags) *cobra.Command {
+func newSearchSpotifyCmd(a *app) *cobra.Command {
 	var (
 		typ          string
 		limit        int
 		market       string
 		clientID     string
 		clientSecret string
-		doOpen       bool
-		doEnqueue    bool
-		index        int
+		selection    resultSelection
 	)
 
 	cmd := &cobra.Command{
@@ -58,26 +44,18 @@ func newSearchSpotifyCmd(flags *rootFlags) *cobra.Command {
 		Long: "Searches Spotify via the Spotify Web API (client credentials). " +
 			"Requires SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET (or --client-id/--client-secret). " +
 			"Prints Spotify URIs you can pass to `sonos open` / `sonos enqueue`.",
-		SilenceUsage: true,
-		Args:         cobra.MinimumNArgs(1),
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if doOpen && doEnqueue {
-				return errors.New("use only one of --open or --enqueue")
+			if err := selection.validate(a.flags.IP != "" || a.flags.Name != ""); err != nil {
+				return err
 			}
-			if (doOpen || doEnqueue) && flags.IP == "" && flags.Name == "" {
-				return errors.New("--open/--enqueue require --ip or --name")
-			}
-			if index <= 0 {
-				index = 1
-			}
-
 			query := strings.TrimSpace(strings.Join(args, " "))
 			st, err := spotify.ParseSearchType(typ)
 			if err != nil {
 				return err
 			}
 
-			sp, err := newSpotifySearcher(flags, clientID, clientSecret)
+			sp, err := a.spotify(clientID, clientSecret)
 			if err != nil {
 				return err
 			}
@@ -86,56 +64,7 @@ func newSearchSpotifyCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if len(results) == 0 {
-				return errors.New("no results")
-			}
-
-			if doOpen || doEnqueue {
-				if index > len(results) {
-					return fmt.Errorf("--index %d out of range (got %d results)", index, len(results))
-				}
-				selected := results[index-1]
-				ref := selected.URI
-
-				c, err := newSonosEnqueuer(cmd.Context(), flags)
-				if err != nil {
-					return err
-				}
-				_, ok := sonos.ParseSpotifyRef(ref)
-				if !ok {
-					return errors.New("selected result is not a supported Spotify ref: " + ref)
-				}
-
-				_, err = c.EnqueueSpotify(cmd.Context(), ref, sonos.EnqueueOptions{
-					PlayNow: doOpen,
-				})
-				if err != nil {
-					return err
-				}
-			}
-
-			if isJSON(flags) {
-				if doOpen || doEnqueue {
-					selected := results[index-1]
-					return writeJSON(cmd, map[string]any{
-						"query":    query,
-						"type":     st,
-						"results":  results,
-						"selected": selected,
-						"action": map[string]any{
-							"enqueue": true,
-							"playNow": doOpen,
-						},
-					})
-				}
-				return writeJSON(cmd, results)
-			}
-
-			rows := make([][]string, 0, len(results))
-			for i, r := range results {
-				rows = append(rows, []string{strconv.Itoa(i + 1), string(r.Type), r.Title, r.Subtitle, r.URI})
-			}
-			return writeTable(cmd, flags, []string{"INDEX", "TYPE", "TITLE", "DETAILS", "URI"}, rows)
+			return a.spotifyResults(cmd, query, st, results, selection)
 		},
 	}
 
@@ -144,9 +73,57 @@ func newSearchSpotifyCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&market, "market", "", "Optional market (e.g. US); leave empty for global catalog")
 	cmd.Flags().StringVar(&clientID, "client-id", "", "Spotify Web API client id (or set SPOTIFY_CLIENT_ID)")
 	cmd.Flags().StringVar(&clientSecret, "client-secret", "", "Spotify Web API client secret (or set SPOTIFY_CLIENT_SECRET)")
-	cmd.Flags().BoolVar(&doOpen, "open", false, "Open the selected result on Sonos (requires --name/--ip)")
-	cmd.Flags().BoolVar(&doEnqueue, "enqueue", false, "Enqueue the selected result on Sonos (requires --name/--ip)")
-	cmd.Flags().IntVar(&index, "index", 1, "Which search result to use with --open/--enqueue (1-based)")
+	selection.bind(cmd, "Which search result to use with --open/--enqueue (1-based)")
 
 	return cmd
+}
+
+func (a *app) enqueueResult(ctx context.Context, ref string, open bool) error {
+	c, err := a.coordinatorClient(ctx)
+	if err != nil {
+		return err
+	}
+	_, ok := sonos.ParseSpotifyRef(ref)
+	if !ok {
+		return errors.New("selected result is not a supported Spotify ref: " + ref)
+	}
+
+	_, err = c.EnqueueSpotify(ctx, ref, sonos.EnqueueOptions{
+		PlayNow: open,
+	})
+	return err
+}
+
+func (a *app) spotifyResults(cmd *cobra.Command, query string, st spotify.SearchType, results []spotify.Result, selection resultSelection) error {
+	pos, err := selection.position(len(results))
+	if err != nil {
+		return err
+	}
+	if selection.open || selection.enqueue {
+		selected := results[pos]
+		if err := a.enqueueResult(cmd.Context(), selected.URI, selection.open); err != nil {
+			return err
+		}
+		if a.isJSON() {
+			return writeJSON(cmd, map[string]any{
+				"query":    query,
+				"type":     st,
+				"results":  results,
+				"selected": selected,
+				"action": map[string]any{
+					"enqueue": true,
+					"playNow": selection.open,
+				},
+			})
+		}
+	}
+	if a.isJSON() {
+		return writeJSON(cmd, results)
+	}
+
+	rows := make([][]string, 0, len(results))
+	for i, r := range results {
+		rows = append(rows, []string{strconv.Itoa(i + 1), string(r.Type), r.Title, r.Subtitle, r.URI})
+	}
+	return a.writeTable(cmd, []string{"INDEX", "TYPE", "TITLE", "DETAILS", "URI"}, rows)
 }

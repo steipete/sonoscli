@@ -71,6 +71,14 @@ sonos --debug status --name "Kitchen" 2>trace.log
 
 `--debug` writes discovery and SOAP diagnostics to stderr, including SOAP actions, endpoints, response statuses, and timings. Spotify and SMAPI enqueue diagnostics can also include item URIs and metadata.
 
+## Exit status
+
+| Status | Meaning |
+| --- | --- |
+| `0` | Success. `sonos watch` also exits with 0 when you stop it. |
+| `1` | The command failed. The error is on stderr. |
+| `130` | The command was interrupted with Ctrl+C or SIGTERM. |
+
 ## Patterns that work well
 
 **Poll until something changes:**

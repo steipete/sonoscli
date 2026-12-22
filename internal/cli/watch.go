@@ -8,12 +8,9 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"os"
-	"os/signal"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -242,45 +239,30 @@ func (s *watchSubscriptions) notify(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func listenIPForRemote(remoteIP string) (string, error) {
-	conn, err := net.Dial("udp", net.JoinHostPort(remoteIP, "1900"))
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = conn.Close() }()
-	udpAddr, ok := conn.LocalAddr().(*net.UDPAddr)
-	if !ok || udpAddr.IP == nil {
-		return "", errors.New("could not determine local listen ip")
-	}
-	return udpAddr.IP.String(), nil
-}
-
-func newWatchCmd(flags *rootFlags) *cobra.Command {
+func newWatchCmd(a *app) *cobra.Command {
 	var duration time.Duration
 
 	cmd := &cobra.Command{
-		Use:          "watch",
-		Short:        "Watch live Sonos events",
-		Long:         "Subscribes to AVTransport and RenderingControl events and prints changes as they arrive (Ctrl+C or SIGTERM to stop). Requires that Sonos speakers can reach your machine on the chosen callback port (firewall may prompt).",
-		SilenceUsage: true,
+		Use:   "watch",
+		Short: "Watch live Sonos events",
+		Long:  "Subscribes to AVTransport and RenderingControl events and prints changes as they arrive (Ctrl+C or SIGTERM to stop). Requires that Sonos speakers can reach your machine on the chosen callback port (firewall may prompt).",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
+			ctx := cmd.Context()
 			if duration > 0 {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, duration)
 				defer cancel()
 			}
 
-			c, err := coordinatorClient(ctx, flags)
+			c, err := a.coordinatorClient(ctx)
 			if err != nil {
 				return err
 			}
-			listenIP, err := listenIPForRemote(c.IP)
+			listenIP, err := a.localIP(ctx, net.JoinHostPort(c.IP, "1900"))
 			if err != nil {
 				return err
 			}
-			ln, err := net.Listen("tcp", net.JoinHostPort(listenIP, "0"))
+			ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort(listenIP, "0"))
 			if err != nil {
 				return err
 			}
@@ -304,19 +286,7 @@ func newWatchCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			if !isJSON(flags) && !isTSV(flags) {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Watching events (callback %s). Press Ctrl+C to stop.\n", callbackURL)
-			}
-			for {
-				select {
-				case <-ctx.Done():
-					return nil
-				case message := <-subs.messages:
-					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), message)
-				case ev := <-subs.events:
-					writeWatchEvent(cmd, flags, ev)
-				}
-			}
+			return a.watch(ctx, cmd, subs)
 		},
 	}
 
@@ -324,8 +294,8 @@ func newWatchCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func writeWatchEvent(cmd *cobra.Command, flags *rootFlags, ev watchEvent) {
-	if isJSON(flags) {
+func (a *app) writeWatchEvent(cmd *cobra.Command, ev watchEvent) {
+	if a.isJSON() {
 		if item, ok := sonos.ParseNowPlaying(ev.Vars["current_track_meta_data"]); ok {
 			ev.NowPlaying = &item
 		}
@@ -334,7 +304,7 @@ func writeWatchEvent(cmd *cobra.Command, flags *rootFlags, ev watchEvent) {
 	}
 
 	keys := slices.Sorted(maps.Keys(ev.Vars))
-	if isTSV(flags) {
+	if a.isTSV() {
 		for _, k := range keys {
 			_ = writeTSVRow(cmd.OutOrStdout(), ev.Time.Format(time.RFC3339Nano), ev.Service, ev.SID, k, ev.Vars[k])
 		}
@@ -357,4 +327,20 @@ func writeWatchEvent(cmd *cobra.Command, flags *rootFlags, ev watchEvent) {
 		parts = append(parts, fmt.Sprintf("%s=%s", k, value))
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s [%s] %s\n", ev.Time.Format(time.RFC3339), ev.Service, strings.Join(parts, " "))
+}
+
+func (a *app) watch(ctx context.Context, cmd *cobra.Command, subs *watchSubscriptions) error {
+	if !a.isJSON() && !a.isTSV() {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Watching events (callback %s). Press Ctrl+C to stop.\n", subs.callbackURL)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case message := <-subs.messages:
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), message)
+		case ev := <-subs.events:
+			a.writeWatchEvent(cmd, ev)
+		}
+	}
 }

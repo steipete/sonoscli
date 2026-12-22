@@ -349,6 +349,8 @@ Volume / mute:
 
 ## Targeting and groups
 
+Omit an option to use its default. An explicit room, source, destination or scene filter must have a value. In particular, `scene apply Evening --only "$room"` stops before contacting any speakers if the variable is blank. Use `config unset defaultRoom` to clear a saved room.
+
 Use `--name "Kitchen"` to select a visible room by exact name, case-insensitive name, or unique case-insensitive substring. If you know the speaker's IP, use `--ip 192.168.0.250` to skip discovery.
 
 Playback, queue, favorites, and status use the *group coordinator*. `volume` and `mute` act on the selected room, even when it is grouped. Use `group volume` and `group mute` to change the whole group.

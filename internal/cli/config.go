@@ -72,15 +72,14 @@ func (a *app) config(cmd *cobra.Command, args []string) error {
 		*field = args[1]
 		data["value"] = *field
 		normalized := cfg.Normalize()
-		switch field {
-		case &cfg.DefaultTimeout:
-			if normalized.DefaultTimeout == "" {
-				return errors.New("invalid defaultTimeout (expected positive duration like 15s): " + *field)
-			}
-		case &cfg.Format:
-			if value := strings.TrimSpace(*field); value != "" && strings.ToLower(value) != normalized.Format {
-				return errors.New("invalid format (expected plain|json|tsv): " + value)
-			}
+		value := strings.TrimSpace(*field)
+		switch {
+		case field == &cfg.DefaultRoom && normalized.DefaultRoom == "":
+			return fmt.Errorf("%s requires a room name (use config unset %s to clear it)", key, key)
+		case field == &cfg.DefaultTimeout && normalized.DefaultTimeout == "":
+			return errors.New("invalid defaultTimeout (expected positive duration like 15s): " + *field)
+		case field == &cfg.Format && value != "" && strings.ToLower(value) != normalized.Format:
+			return errors.New("invalid format (expected plain|json|tsv): " + value)
 		}
 	} else {
 		*field = ""

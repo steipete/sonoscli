@@ -39,7 +39,7 @@ sonos scene apply evening --only "Kitchen"
 
 | Flag | What it does |
 | --- | --- |
-| `--only string` | Apply grouping, volume, and mute to a single saved room. |
+| `--only string` | Apply grouping, volume, and mute to a single saved room. Blank values are rejected. Omit this flag to apply the whole scene. |
 
 Apply leaves groups as needed, restores volume and mute, then joins the saved groups. Absent and invisible speakers are skipped. If a speaker command fails, apply reports the error and keeps completed changes.
 

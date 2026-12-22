@@ -75,9 +75,9 @@ a:hover{text-decoration:underline;text-underline-offset:.2em}
 .theme-toggle:hover{border-color:var(--ink);color:var(--ink)}
 .theme-toggle:active{transform:scale(.94)}
 .theme-toggle svg{width:16px;height:16px;display:block}
-.theme-icon-sun{display:none}
-:root[data-theme="dark"] .theme-icon-sun{display:block}
-:root[data-theme="dark"] .theme-icon-moon{display:none}
+.theme-toggle .theme-icon-sun{display:none}
+:root[data-theme="dark"] .theme-toggle .theme-icon-sun{display:block}
+:root[data-theme="dark"] .theme-toggle .theme-icon-moon{display:none}
 .search{display:block;margin:0 0 22px}
 .search span{display:block;color:var(--muted);font-size:.7rem;font-weight:600;text-transform:uppercase;letter-spacing:.05em;margin-bottom:7px}
 .search input{width:100%;border:1px solid var(--line);background:var(--paper);border-radius:8px;padding:9px 12px;font:inherit;font-size:.9rem;color:var(--text);outline:none;transition:border-color .15s,box-shadow .15s,background-color .18s}
@@ -97,7 +97,7 @@ main{min-width:0;padding:32px clamp(20px,4.5vw,56px) 80px;max-width:1180px;margi
 .repo,.edit,.btn-ghost{border:1px solid var(--line);color:var(--text);text-decoration:none;border-radius:7px;padding:6px 11px;font-weight:500;font-size:.83rem;background:var(--paper);transition:border-color .15s,color .15s,background .15s}
 .repo:hover,.edit:hover,.btn-ghost:hover{border-color:var(--ink);color:var(--ink);text-decoration:none}
 .edit{color:var(--muted)}
-.home-hero{position:relative;padding:24px 0 36px;margin-bottom:8px;border-bottom:1px solid var(--line);overflow:hidden}
+.home-hero{position:relative;padding:24px 0 72px;margin-bottom:8px;border-bottom:1px solid var(--line);overflow:hidden}
 .home-hero::after{content:"";position:absolute;left:0;right:0;bottom:-2px;height:64px;pointer-events:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 64' preserveAspectRatio='none'><path d='M0 32 Q 50 4 100 32 T 200 32 T 300 32 T 400 32 T 500 32 T 600 32 T 700 32 T 800 32 T 900 32 T 1000 32 T 1100 32 T 1200 32' fill='none' stroke='%23ff5b1f' stroke-opacity='.18' stroke-width='1.5'/></svg>");background-size:1200px 64px;opacity:.9}
 :root[data-theme="dark"] .home-hero::after{background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 64' preserveAspectRatio='none'><path d='M0 32 Q 50 4 100 32 T 200 32 T 300 32 T 400 32 T 500 32 T 600 32 T 700 32 T 800 32 T 900 32 T 1000 32 T 1100 32 T 1200 32' fill='none' stroke='%23ff7a47' stroke-opacity='.30' stroke-width='1.5'/></svg>")}
 .home-hero h1{font-size:3.6rem;line-height:1.02;letter-spacing:-.025em;margin:0 0 .25em;font-weight:800;color:var(--ink)}
@@ -118,6 +118,10 @@ main{min-width:0;padding:32px clamp(20px,4.5vw,56px) 80px;max-width:1180px;margi
 .home-install .copy.copied{background:var(--accent);border-color:var(--accent)}
 .home-services{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 22px}
 .home-services span{display:inline-block;padding:4px 11px;border:1px solid var(--line);border-radius:999px;font-size:.78rem;color:var(--muted);background:var(--paper)}
+.home-demo{margin:24px 0 0;max-width:44rem;background:var(--code-bg);color:var(--code-fg);border:1px solid #1f1f24;border-radius:12px;padding:18px 20px;font:500 .88rem/1.6 "JetBrains Mono","SF Mono",ui-monospace,monospace;overflow-x:auto}
+.home-demo code{background:transparent;border:0;padding:0;color:inherit;font:inherit;white-space:pre}
+.home-demo .prompt,.home-demo i{color:#8a8478;font-style:normal}
+.home-demo b{color:#ff7a47;font-weight:600}
 .home-features{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:32px 0 8px}
 .home-feature{padding:18px 18px;border:1px solid var(--line);border-radius:12px;background:var(--paper);position:relative;overflow:hidden;transition:border-color .15s,transform .15s}
 .home-feature:hover{border-color:var(--accent);transform:translateY(-2px)}
@@ -206,7 +210,9 @@ body:not(.home) .doc>h1:first-child{display:none}
 @media(max-width:520px){
   main{padding:60px 14px 48px}
   .doc pre{margin-left:-14px;margin-right:-14px;border-radius:0;border-left:0;border-right:0}
-  .home-install{flex-wrap:wrap}
+  .home-install{width:100%;font-size:.78rem}
+  .home-install code{min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+  .home-demo{font-size:.76rem;padding:16px}
 }
 `;
 }

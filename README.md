@@ -1,6 +1,11 @@
-# sonoscli
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-banner-dark.png">
+  <img src="docs/assets/readme-banner-light.png" alt="sonoscli: Sonos in your terminal. sonos group party puts the office, den and kitchen into one group.">
+</picture>
 
-Discover, group, and control Sonos speakers over your local network with `sonos` (UPnP/SOAP).
+**sonoscli** controls your Sonos speakers from the terminal. Play, pause, change the volume, group rooms, manage the queue, play Spotify links or YouTube videos, and save whole-home scenes. It talks to the speakers directly over your local network.
+
+[Requirements](#requirements) · [Install](#install--build) · [Documentation](https://sonoscli.sh) · [Changelog](CHANGELOG.md)
 
 ## Features
 

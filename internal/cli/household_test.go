@@ -148,9 +148,11 @@ func (h *household) RoundTrip(req *http.Request) (*http.Response, error) {
 			break
 		}
 	}
-	_, action, ok := strings.Cut(strings.Trim(req.Header.Get("SOAPACTION"), `"`), "#")
+	urn, action, ok := strings.Cut(strings.Trim(req.Header.Get("SOAPACTION"), `"`), "#")
 	if !ok {
 		action = req.Method + " " + req.URL.Path
+	} else if service := actionService(action); speaker != nil && (req.Method != http.MethodPost || urn != "urn:schemas-upnp-org:service:"+service+":1" || !strings.HasSuffix(req.URL.Path, "/"+service+"/Control")) {
+		return nil, fmt.Errorf("%s does not accept %s %s for %s#%s", service, req.Method, req.URL.Path, urn, action)
 	}
 	line := label + " " + action
 	for _, key := range []string{"DesiredVolume", "DesiredMute", "CurrentURI", "Unit", "Target", "ObjectID", "StartingIndex", "RequestedCount"} {
@@ -172,6 +174,27 @@ func (h *household) RoundTrip(req *http.Request) (*http.Response, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.answer(speaker, action, body)
+}
+
+func actionService(action string) string {
+	switch action {
+	case "GetZoneGroupState":
+		return "ZoneGroupTopology"
+	case "GetVolume", "SetVolume", "GetMute", "SetMute":
+		return "RenderingControl"
+	case "GetGroupVolume", "SetGroupVolume", "SnapshotGroupVolume", "GetGroupMute", "SetGroupMute":
+		return "GroupRenderingControl"
+	case "Browse":
+		return "ContentDirectory"
+	case "ListAvailableServices":
+		return "MusicServices"
+	case "GetHouseholdID":
+		return "DeviceProperties"
+	case "GetString":
+		return "SystemProperties"
+	default:
+		return "AVTransport"
+	}
 }
 
 func (h *household) answer(r *room, action, body string) (*http.Response, error) {

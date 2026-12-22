@@ -28,24 +28,25 @@ func TestPlayURLLongPlaylist(t *testing.T) {
 				var d testDaemon
 				h.launch = d.launch
 				h.office.queue = []sonos.DIDLItem{{Title: "Old queue"}}
-				newClient := h.newClient
-				h.newClient = func(ip string, d time.Duration) *sonos.Client {
-					if ip == h.office.ip && d != max(timeout, time.Minute) {
-						t.Fatalf("playlist client timeout %s", d)
-					}
-					return newClient(ip, d)
-				}
+				probe := max(timeout, time.Minute) - 10*time.Second
 				h.override["AddURIToQueue"] = func(r *http.Request, _ string) (*http.Response, error) {
 					select {
 					case <-r.Context().Done():
 						return nil, r.Context().Err()
-					case <-time.After(40 * time.Second):
+					case <-time.After(probe):
 						return nil, nil
 					}
 				}
+				h.override["GetTransportInfo"] = func(r *http.Request, _ string) (*http.Response, error) {
+					// One stuck poll must not use up the time to confirm playback.
+					if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > timeout {
+						t.Errorf("playback poll until %s outlasts --timeout %s", deadline, timeout)
+					}
+					return nil, nil
+				}
 				start := time.Now()
 				out := h.must(t, "play-url", "--ip", h.den.ip, "--timeout", timeout.String(), "--format", "json", "--port", "8877", "--yt-dlp", yt, playlistURL)
-				if elapsed := time.Since(start); elapsed < 4*time.Minute {
+				if elapsed := time.Since(start); elapsed < 6*probe {
 					t.Fatalf("queued in %s", elapsed)
 				}
 				var report struct {

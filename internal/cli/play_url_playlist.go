@@ -51,7 +51,7 @@ func (a *app) runPlayURLPlaylist(cmd *cobra.Command, rawURL string, opts streamO
 	}
 	// Sonos probes each enqueued URI (HEAD, sometimes a short GET). A single
 	// AddURIToQueue can exceed the default 15s, and a playlist can take minutes.
-	c := a.newClient(ip, max(a.flags.Timeout, 60*time.Second))
+	queue := a.newClient(ip, max(a.flags.Timeout, 60*time.Second))
 	cfg, base, err := a.streamConfig(ctx, ip, opts)
 	if err != nil {
 		return err
@@ -86,13 +86,13 @@ func (a *app) runPlayURLPlaylist(cmd *cobra.Command, rawURL string, opts streamO
 		}
 	}()
 
-	if err := c.RemoveAllTracksFromQueue(ctx); err != nil {
+	if err := queue.RemoveAllTracksFromQueue(ctx); err != nil {
 		return err
 	}
 	firstTrackNum := 0
 	for i, uri := range queueURIs {
 		meta := sonos.BuildStreamProxyTrackMeta(tracks[i].Title, tracks[i].Provider, uri, tracks[i].Duration)
-		first, err := c.AddURIToQueue(ctx, uri, meta, 0, false)
+		first, err := queue.AddURIToQueue(ctx, uri, meta, 0, false)
 		if err != nil {
 			return fmt.Errorf("AddURIToQueue track %d: %w", i+1, err)
 		}
@@ -103,6 +103,7 @@ func (a *app) runPlayURLPlaylist(cmd *cobra.Command, rawURL string, opts streamO
 	if firstTrackNum <= 0 {
 		firstTrackNum = 1
 	}
+	c := a.newClient(ip, a.flags.Timeout)
 	if err := c.PlayFromQueueTrack(ctx, firstTrackNum); err != nil {
 		return err
 	}

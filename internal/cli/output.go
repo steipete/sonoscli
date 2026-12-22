@@ -26,8 +26,8 @@ func normalizeFormat(format string) (string, error) {
 	}
 }
 
-func isJSON(flags *rootFlags) bool { return flags.Format == formatJSON }
-func isTSV(flags *rootFlags) bool  { return flags.Format == formatTSV }
+func (a *app) isJSON() bool { return a.flags.Format == formatJSON }
+func (a *app) isTSV() bool  { return a.flags.Format == formatTSV }
 
 var tsvCell = strings.NewReplacer("\t", " ", "\r", " ", "\n", " ")
 
@@ -44,9 +44,9 @@ func writeTSVRow(w io.Writer, cells ...string) error {
 	return err
 }
 
-func writeTable(cmd *cobra.Command, flags *rootFlags, header []string, rows [][]string) error {
+func (a *app) writeTable(cmd *cobra.Command, header []string, rows [][]string) error {
 	out := cmd.OutOrStdout()
-	if isTSV(flags) {
+	if a.isTSV() {
 		for _, row := range rows {
 			if err := writeTSVRow(out, row...); err != nil {
 				return err
@@ -80,8 +80,8 @@ func writeJSONLine(cmd *cobra.Command, v any) error {
 	return enc.Encode(v)
 }
 
-func writeOK(cmd *cobra.Command, flags *rootFlags, action string, extra map[string]any) error {
-	if !isJSON(flags) {
+func (a *app) writeOK(cmd *cobra.Command, action string, extra map[string]any) error {
+	if !a.isJSON() {
 		return nil
 	}
 	out := map[string]any{

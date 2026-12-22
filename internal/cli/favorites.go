@@ -11,40 +11,26 @@ import (
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type favoritesClient interface {
-	ListFavorites(ctx context.Context, start, count int) (sonos.ContentPage, error)
-	PlayFavorite(ctx context.Context, favorite sonos.DIDLItem) error
-	PlayFavoriteFolder(ctx context.Context, folder sonos.FavoriteFolder, station int, store sonos.SMAPITokenStore) (sonos.FavoriteFolderSelection, error)
-}
-
-var newFavoritesClient = func(ctx context.Context, flags *rootFlags) (favoritesClient, error) {
-	return coordinatorClient(ctx, flags)
-}
-
-func newFavoritesCmd(flags *rootFlags) *cobra.Command {
+func newFavoritesCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "favorites",
 		Short: "Browse and play Sonos Favorites",
 		Long:  "Lists and plays Sonos Favorites (ContentDirectory FV:2).",
 	}
-	cmd.AddCommand(newFavoritesListCmd(flags))
-	cmd.AddCommand(newFavoritesOpenCmd(flags))
+	cmd.AddCommand(newFavoritesListCmd(a))
+	cmd.AddCommand(newFavoritesOpenCmd(a))
 	return cmd
 }
 
-func newFavoritesListCmd(flags *rootFlags) *cobra.Command {
+func newFavoritesListCmd(a *app) *cobra.Command {
 	var start int
 	var limit int
 
 	cmd := &cobra.Command{
-		Use:          "list",
-		Short:        "List Sonos Favorites",
-		SilenceUsage: true,
+		Use:   "list",
+		Short: "List Sonos Favorites",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
-				return err
-			}
-			c, err := newFavoritesClient(cmd.Context(), flags)
+			c, err := a.coordinatorClient(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -52,7 +38,7 @@ func newFavoritesListCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return writeContentPage(cmd, flags, page)
+			return a.writeContentPage(cmd, page)
 		},
 	}
 
@@ -61,20 +47,16 @@ func newFavoritesListCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func newFavoritesOpenCmd(flags *rootFlags) *cobra.Command {
+func newFavoritesOpenCmd(a *app) *cobra.Command {
 	var index int
 	var item int
 
 	cmd := &cobra.Command{
-		Use:          "open [title]",
-		Short:        "Play a Sonos Favorite by title or index",
-		Long:         "Plays a Sonos Favorite by exact title match (case-insensitive) or by 1-based index from `sonos favorites list`.",
-		SilenceUsage: true,
-		Args:         cobra.MaximumNArgs(1),
+		Use:   "open [title]",
+		Short: "Play a Sonos Favorite by title or index",
+		Long:  "Plays a Sonos Favorite by exact title match (case-insensitive) or by 1-based index from `sonos favorites list`.",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
-				return err
-			}
 			var title string
 			if len(args) == 1 {
 				title = strings.TrimSpace(args[0])
@@ -86,42 +68,16 @@ func newFavoritesOpenCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("--item must be at least 1")
 			}
 
-			c, err := newFavoritesClient(cmd.Context(), flags)
+			c, err := a.coordinatorClient(cmd.Context())
 			if err != nil {
 				return err
 			}
 
-			if index > 0 {
-				page, err := c.ListFavorites(cmd.Context(), index-1, 1)
-				if err != nil {
-					return err
-				}
-				if len(page.Items) == 0 {
-					return errors.New("favorite index out of range: " + strconv.Itoa(index))
-				}
-				return openFavorite(cmd, flags, c, page.Items[0], item)
+			favorite, err := findFavorite(cmd.Context(), c, index, title)
+			if err != nil {
+				return err
 			}
-
-			// Search pages until we find a matching title.
-			const pageSize = 100
-			start := 0
-			for {
-				page, err := c.ListFavorites(cmd.Context(), start, pageSize)
-				if err != nil {
-					return err
-				}
-				for _, it := range page.Items {
-					if strings.EqualFold(it.Item.Title, title) {
-						return openFavorite(cmd, flags, c, it, item)
-					}
-				}
-				start += page.NumberReturned
-				if page.NumberReturned == 0 || start >= page.TotalMatches {
-					break
-				}
-			}
-
-			return errors.New("favorite not found: " + title)
+			return a.openFavorite(cmd, c, favorite, item)
 		},
 	}
 
@@ -130,7 +86,7 @@ func newFavoritesOpenCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func openFavorite(cmd *cobra.Command, flags *rootFlags, c favoritesClient, favorite sonos.ContentItem, item int) error {
+func (a *app) openFavorite(cmd *cobra.Command, c *sonos.Client, favorite sonos.ContentItem, item int) error {
 	ctx := cmd.Context()
 	folder, isFolder := sonos.ParseFavoriteFolder(favorite.Item)
 	if !isFolder {
@@ -140,22 +96,19 @@ func openFavorite(cmd *cobra.Command, flags *rootFlags, c favoritesClient, favor
 		if err := c.PlayFavorite(ctx, favorite.Item); err != nil {
 			return err
 		}
-		return writeOK(cmd, flags, "favorites.open", map[string]any{"favorite": favorite})
+		return a.writeOK(cmd, "favorites.open", map[string]any{"favorite": favorite})
 	}
 
-	store, err := newSMAPITokenStore()
-	if err != nil {
-		return err
-	}
+	store := sonos.NewSMAPITokenStore(a.configDir)
 	selected, err := c.PlayFavoriteFolder(ctx, folder, item, store)
 	if err != nil {
 		return fmt.Errorf("favorite %q: %w", favorite.Item.Title, err)
 	}
-	if !isJSON(flags) && !isTSV(flags) {
+	if !a.isJSON() && !a.isTSV() {
 		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Playing %q (%d of %d in %q)\n", selected.Item.Title, item, selected.Total, favorite.Item.Title)
 		return err
 	}
-	return writeOK(cmd, flags, "favorites.open", map[string]any{
+	return a.writeOK(cmd, "favorites.open", map[string]any{
 		"favorite": favorite,
 		"selected": selected.Item,
 		"folder": map[string]any{
@@ -164,4 +117,38 @@ func openFavorite(cmd *cobra.Command, flags *rootFlags, c favoritesClient, favor
 			"total":   selected.Total,
 		},
 	})
+}
+
+func findFavorite(ctx context.Context, c *sonos.Client, index int, title string) (sonos.ContentItem, error) {
+	if index > 0 {
+		page, err := c.ListFavorites(ctx, index-1, 1)
+		if err != nil {
+			return sonos.ContentItem{}, err
+		}
+		if len(page.Items) == 0 {
+			return sonos.ContentItem{}, errors.New("favorite index out of range: " + strconv.Itoa(index))
+		}
+		return page.Items[0], nil
+	}
+
+	// Search pages until we find a matching title.
+	const pageSize = 100
+	start := 0
+	for {
+		page, err := c.ListFavorites(ctx, start, pageSize)
+		if err != nil {
+			return sonos.ContentItem{}, err
+		}
+		for _, it := range page.Items {
+			if strings.EqualFold(it.Item.Title, title) {
+				return it, nil
+			}
+		}
+		start += page.NumberReturned
+		if page.NumberReturned == 0 || start >= page.TotalMatches {
+			break
+		}
+	}
+
+	return sonos.ContentItem{}, errors.New("favorite not found: " + title)
 }

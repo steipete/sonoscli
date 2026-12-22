@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+- `mute on` and `mute off` report the new state in JSON output, as `group mute` already does.
+- Interrupted commands exit with status 130 and print no error. `watch` still exits with 0.
+
+### Fixed
+- `play-url` queues playlists of any length. Queueing stopped with an error after 60 seconds, when the old queue was already gone.
+- Ctrl+C while `play-url` or `play youtube` is starting also stops the stream proxy, which used to keep running in the background.
+
 ## [0.4.2] - 2026-12-21
 
 **Highlights:** Room names with tabs or line breaks no longer shift columns or split rows in TSV output.

@@ -1,34 +1,17 @@
 package cli
 
 import (
-	"context"
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type smapiSearcher interface {
-	Search(ctx context.Context, category, term string, index, count int) (sonos.SMAPISearchResult, error)
-}
-
-var newSpotifyEnqueuer = func(ip string, timeout time.Duration) sonosEnqueuer {
-	return newSonosClient(ip, timeout)
-}
-
-var newSMAPISearcher = func(ctx context.Context, speaker *sonos.Client, serviceName string) (smapiSearcher, sonos.MusicServiceDescriptor, error) {
-	sm, err := connectSMAPI(ctx, speaker, serviceName)
-	if err != nil {
-		return nil, sonos.MusicServiceDescriptor{}, err
-	}
-	return sm, sm.Service, nil
-}
-
-func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
+func newPlaySpotifyCmd(a *app) *cobra.Command {
 	var serviceName string
 	var category string
 	var index int
@@ -36,14 +19,13 @@ func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
 	var titleOverride string
 
 	cmd := &cobra.Command{
-		Use:          `spotify <query>`,
-		Short:        "Search Spotify via Sonos and play the top result",
-		Long:         "Uses Sonos SMAPI search (no Spotify Web API credentials) to find Spotify content, then enqueues and plays it on the target room's coordinator.",
-		Args:         cobra.ExactArgs(1),
-		SilenceUsage: true,
+		Use:   `spotify <query>`,
+		Short: "Search Spotify via Sonos and play the top result",
+		Long:  "Uses Sonos SMAPI search (no Spotify Web API credentials) to find Spotify content, then enqueues and plays it on the target room's coordinator.",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			if err := validateTarget(flags); err != nil {
+			if err := a.validateTarget(); err != nil {
 				return err
 			}
 
@@ -58,41 +40,28 @@ func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("--index must be >= 0")
 			}
 
-			target, err := resolveSMAPITarget(ctx, flags)
+			sm, err := a.smapi(ctx, serviceName)
 			if err != nil {
 				return err
 			}
-			speaker := target.speaker
-			enq := newSpotifyEnqueuer(target.coordinatorIP, flags.Timeout)
-
-			searcher, svc, err := newSMAPISearcher(ctx, speaker, serviceName)
-			if err != nil {
-				return err
-			}
-
-			res, err := searcher.Search(ctx, category, query, 0, 25)
+			res, err := sm.Search(ctx, category, query, 0, 25)
 			if err != nil {
 				return err
 			}
 
 			items := slices.Concat(res.MediaMetadata, res.MediaCollection)
-			if len(items) == 0 {
-				return errors.New("no results")
+			i, err := resultIndex(index, len(items), 0)
+			if err != nil {
+				return err
 			}
-			if index >= len(items) {
-				return fmt.Errorf("--index %d out of range (results=%d)", index, len(items))
-			}
-
-			item := items[index]
+			item := items[i]
 			ref := strings.TrimSpace(item.ID)
 			if _, ok := sonos.ParseSpotifyRef(ref); !ok {
 				return fmt.Errorf("result is not a playable Spotify ref: %q", ref)
 			}
 
-			title := strings.TrimSpace(titleOverride)
-			if title == "" {
-				title = strings.TrimSpace(item.Title)
-			}
+			title := cmp.Or(strings.TrimSpace(titleOverride), strings.TrimSpace(item.Title))
+			enq := a.newClient(sm.coordinatorIP, a.flags.Timeout)
 			pos, err := enq.EnqueueSpotify(ctx, ref, sonos.EnqueueOptions{
 				Title:   title,
 				PlayNow: !enqueueOnly,
@@ -101,15 +70,15 @@ func newPlaySpotifyCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			if isJSON(flags) {
+			if a.isJSON() {
 				return writeJSON(cmd, map[string]any{
 					"service": map[string]any{
-						"name": svc.Name,
-						"id":   svc.ID,
-						"auth": svc.Auth,
+						"name": sm.Service.Name,
+						"id":   sm.Service.ID,
+						"auth": sm.Service.Auth,
 					},
-					"speakerIP":      speaker.IP,
-					"coordinatorIP":  target.coordinatorIP,
+					"speakerIP":      sm.speakerIP,
+					"coordinatorIP":  sm.coordinatorIP,
 					"category":       category,
 					"query":          query,
 					"index":          index,

@@ -879,6 +879,33 @@ func TestShutdownReapsIncompleteMultiTrackAfterIdleGrace(t *testing.T) {
 	}
 }
 
+func TestSpeakerProbesKeepPlaylistAliveWhileQueueing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		srv := NewServer(ServerConfig{Tracks: []Track{{Path: "/t1.mp3"}, {Path: "/t2.mp3"}}})
+		done := make(chan struct{})
+		go func() {
+			srv.shutdownWhenIdle(t.Context(), &http.Server{ReadHeaderTimeout: time.Second})
+			close(done)
+		}()
+		limit := srv.cfg.incompletePlaylistIdleTimeout()
+		for range 5 {
+			time.Sleep(limit - time.Minute)
+			srv.handleTrackStream(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/t2.mp3", nil), srv.cfg.Tracks[1], nil)
+		}
+		select {
+		case <-done:
+			t.Fatal("proxy stopped although the speaker kept probing tracks")
+		default:
+		}
+		start := time.Now()
+		<-done
+		if idle := time.Since(start); idle < limit || idle > limit+2*time.Second {
+			t.Fatalf("proxy stopped after %s idle, want %s", idle, limit)
+		}
+	})
+}
+
 func TestServeListenError(t *testing.T) {
 	t.Parallel()
 

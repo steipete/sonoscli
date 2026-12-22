@@ -8,6 +8,7 @@ import (
 )
 
 func TestNormalizeFormat(t *testing.T) {
+	t.Parallel()
 	for _, f := range []string{formatPlain, formatJSON, formatTSV} {
 		got, err := normalizeFormat(f)
 		if err != nil {
@@ -23,6 +24,7 @@ func TestNormalizeFormat(t *testing.T) {
 }
 
 func TestWriteJSONLine(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)

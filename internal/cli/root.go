@@ -1,18 +1,24 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
-	"sort"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steipete/sonoscli/internal/appconfig"
 	"github.com/steipete/sonoscli/internal/sonos"
+	"github.com/steipete/sonoscli/internal/streamproxy"
 )
 
 type rootFlags struct {
@@ -24,44 +30,80 @@ type rootFlags struct {
 	Debug   bool
 }
 
-func Execute() error {
-	rootCmd, _, err := newRootCmd()
-	if err != nil {
-		// Cobra reports command errors itself, but it is not running yet.
-		_, _ = fmt.Fprintln(os.Stderr, "Error:", err)
-		return err
-	}
-	return rootCmd.ExecuteContext(context.Background())
+type app struct {
+	flags                              rootFlags
+	configDir, cacheDir, completionDir string
+	cacheErr                           error
+
+	newClient        func(string, time.Duration) *sonos.Client
+	discover         func(context.Context, sonos.DiscoverOptions) ([]sonos.Device, error)
+	discoverTopology func(context.Context, sonos.TopologyOptions) (sonos.Topology, error)
+	spotifyHTTP      *http.Client
+	localIP          func(context.Context, string) (string, error)
+	launch           func(context.Context, streamproxy.ServerConfig, string) (streamDaemonInfo, error)
+	daemonCommand    func(string) (*exec.Cmd, error)
 }
 
-var (
-	newSonosClient   = sonos.NewClient
-	sonosDiscover    = sonos.Discover
-	discoverTopology = sonos.DiscoverTopology
-)
-
-var loadAppConfig = func() (appconfig.Config, error) {
-	s, err := appconfig.NewDefaultStore()
+func Execute() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop) // Restore default handling before a second interrupt during cleanup.
+	dir, err := os.UserConfigDir()
 	if err != nil {
-		return appconfig.Config{}, err
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		return 1
 	}
-	return s.Load()
+	cache, cacheErr := os.UserCacheDir()
+	a := &app{
+		configDir:        filepath.Join(dir, "sonoscli"),
+		cacheErr:         cacheErr,
+		newClient:        sonos.NewClient,
+		discover:         sonos.Discover,
+		discoverTopology: sonos.DiscoverTopology,
+		localIP:          localIPForRemote,
+		daemonCommand:    streamDaemonCommand,
+	}
+	a.launch = a.launchStreamProxyDaemon
+	if cacheErr == nil {
+		a.cacheDir = filepath.Join(cache, "sonoscli")
+	}
+	a.completionDir = a.cacheDir
+	if override := os.Getenv("SONOSCLI_COMPLETION_CACHE_DIR"); override != "" {
+		a.completionDir = filepath.Join(override, "sonoscli")
+	}
+	root, err := a.root()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		return 1
+	}
+	return execute(ctx, root)
 }
 
-func newRootCmd() (*cobra.Command, *rootFlags, error) {
-	flags := &rootFlags{}
-
-	cfg, err := loadAppConfig()
-	if err != nil {
-		return nil, nil, err
-	}
-	cfg = cfg.Normalize()
-	timeout := sonos.DefaultTimeout
-	if cfg.DefaultTimeout != "" {
-		if d, err := time.ParseDuration(cfg.DefaultTimeout); err == nil && d > 0 {
-			timeout = d
+func execute(ctx context.Context, root *cobra.Command) int {
+	cmd, err := root.ExecuteContextC(ctx)
+	if ctx.Err() != nil {
+		if cmd.Name() == "watch" {
+			return 0
 		}
+		return 130
 	}
+	if err != nil {
+		if root.SilenceErrors {
+			root.PrintErrln(root.ErrPrefix(), err)
+		}
+		return 1
+	}
+	return 0
+}
+
+func (a *app) root() (*cobra.Command, error) {
+	flags := &a.flags
+	cfg, err := appconfig.NewStore(a.configDir).Load()
+	if err != nil {
+		return nil, err
+	}
+	timeout, _ := time.ParseDuration(cfg.DefaultTimeout)
+	timeout = cmp.Or(timeout, sonos.DefaultTimeout)
 
 	rootCmd := &cobra.Command{
 		Use:          "sonos",
@@ -74,8 +116,10 @@ func newRootCmd() (*cobra.Command, *rootFlags, error) {
 	rootCmd.SetVersionTemplate("sonos {{.Version}}\n")
 
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		// Leave parse errors to Cobra, but report command errors only after checking for interruption.
+		rootCmd.SilenceErrors = true
 		if flags.Debug {
-			enableDebugLogging()
+			enableDebugLoggingTo(cmd.ErrOrStderr())
 		}
 
 		format := strings.TrimSpace(flags.Format)
@@ -102,127 +146,42 @@ func newRootCmd() (*cobra.Command, *rootFlags, error) {
 	_ = rootCmd.PersistentFlags().MarkDeprecated("json", "use --format json")
 	rootCmd.PersistentFlags().BoolVar(&flags.Debug, "debug", false, "Enable debug logging")
 
-	if err := rootCmd.RegisterFlagCompletionFunc("name", nameFlagCompletion(flags)); err != nil {
-		return nil, nil, err
+	if err := rootCmd.RegisterFlagCompletionFunc("name", a.completeName); err != nil {
+		return nil, err
 	}
 
-	rootCmd.AddCommand(newDiscoverCmd(flags))
-	rootCmd.AddCommand(newConfigCmd(flags))
-	rootCmd.AddCommand(newStatusCmd(flags))
-	rootCmd.AddCommand(newPlayCmd(flags))
-	rootCmd.AddCommand(newPauseCmd(flags))
-	rootCmd.AddCommand(newStopCmd(flags))
-	rootCmd.AddCommand(newNextCmd(flags))
-	rootCmd.AddCommand(newPrevCmd(flags))
-	rootCmd.AddCommand(newOpenCmd(flags))
-	rootCmd.AddCommand(newEnqueueCmd(flags))
-	rootCmd.AddCommand(newPlayURLCmd(flags))
-	rootCmd.AddCommand(newSearchCmd(flags))
-	rootCmd.AddCommand(newAuthCmd(flags))
-	rootCmd.AddCommand(newSMAPICmd(flags))
-	rootCmd.AddCommand(newGroupCmd(flags))
-	rootCmd.AddCommand(newSceneCmd(flags))
-	rootCmd.AddCommand(newFavoritesCmd(flags))
-	rootCmd.AddCommand(newPlayURICmd(flags))
-	rootCmd.AddCommand(newLineInCmd(flags))
-	rootCmd.AddCommand(newTVCmd(flags))
-	rootCmd.AddCommand(newQueueCmd(flags))
-	rootCmd.AddCommand(newVolumeCmd(flags))
-	rootCmd.AddCommand(newMuteCmd(flags))
-	rootCmd.AddCommand(newWatchCmd(flags))
-	rootCmd.AddCommand(newStreamDaemonCmd(flags))
+	rootCmd.AddCommand(
+		newDiscoverCmd(a), newConfigCmd(a), newStatusCmd(a),
+		newPlayCmd(a), newPauseCmd(a), newStopCmd(a), newNextCmd(a), newPrevCmd(a),
+		newOpenCmd(a), newEnqueueCmd(a), newPlayURLCmd(a), newSearchCmd(a),
+		newAuthCmd(a), newSMAPICmd(a), newGroupCmd(a), newSceneCmd(a), newFavoritesCmd(a),
+		newPlayURICmd(a), newLineInCmd(a), newTVCmd(a), newQueueCmd(a),
+		newVolumeCmd(a, false), newMuteCmd(a), newWatchCmd(a), newStreamDaemonCmd(),
+	)
 
-	return rootCmd, flags, nil
+	return rootCmd, nil
 }
 
-func nameFlagCompletion(flags *rootFlags) func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-	return func(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		timeout := completionTimeoutForFlags(flags)
-		now := time.Now()
-
-		names, ok := cachedNameCompletions(now)
-		if !ok {
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-
-			devs, err := sonosDiscover(ctx, sonos.DiscoverOptions{Timeout: timeout})
-			if err == nil && len(devs) > 0 {
-				names = extractDeviceNames(devs)
-				_ = storeNameCompletions(now, names)
-			} else {
-				// Best-effort fallback: if discovery fails, return stale cache rather than nothing.
-				if cache, ok := readNameCompletionCacheFile(); ok {
-					names = cache.Names
-				}
-			}
-		}
-
-		needle := strings.ToLower(strings.TrimSpace(toComplete))
-		seen := map[string]struct{}{}
-		filtered := make([]string, 0, len(names))
-		for _, name := range names {
-			name = strings.TrimSpace(name)
-			if name == "" {
-				continue
-			}
-			if needle != "" && !strings.HasPrefix(strings.ToLower(name), needle) {
-				continue
-			}
-			if _, ok := seen[name]; ok {
-				continue
-			}
-			seen[name] = struct{}{}
-			filtered = append(filtered, name)
-		}
-		sort.Strings(filtered)
-		return filtered, cobra.ShellCompDirectiveNoFileComp
-	}
-}
-
-func extractDeviceNames(devs []sonos.Device) []string {
-	out := make([]string, 0, len(devs))
-	for _, d := range devs {
-		name := strings.TrimSpace(d.Name)
-		if name == "" {
-			continue
-		}
-		out = append(out, name)
-	}
-	return out
-}
-
-func completionTimeoutForFlags(flags *rootFlags) time.Duration {
-	const maxCompletionTimeout = 1 * time.Second
-
-	if flags == nil || flags.Timeout <= 0 {
-		return maxCompletionTimeout
-	}
-	if flags.Timeout < maxCompletionTimeout {
-		return flags.Timeout
-	}
-	return maxCompletionTimeout
-}
-
-func (flags *rootFlags) target() string {
-	if ip := strings.TrimSpace(flags.IP); ip != "" {
+func (a *app) target() string {
+	if ip := strings.TrimSpace(a.flags.IP); ip != "" {
 		return ip
 	}
-	return strings.TrimSpace(flags.Name)
+	return strings.TrimSpace(a.flags.Name)
 }
 
-func validateTarget(flags *rootFlags) error {
-	if flags.target() == "" {
+func (a *app) validateTarget() error {
+	if a.target() == "" {
 		return errors.New("provide --ip or --name (or run `sonos discover`)")
 	}
 	return nil
 }
 
-func getTopology(ctx context.Context, flags *rootFlags, names ...string) (sonos.Topology, error) {
-	if ip := strings.TrimSpace(flags.IP); ip != "" {
-		return newSonosClient(ip, flags.Timeout).GetTopology(ctx)
+func (a *app) topology(ctx context.Context, names ...string) (sonos.Topology, error) {
+	if ip := strings.TrimSpace(a.flags.IP); ip != "" {
+		return a.newClient(ip, a.flags.Timeout).GetTopology(ctx)
 	}
-	opts := sonos.TopologyOptions{Timeout: flags.Timeout}
-	var targets []string
+	opts := sonos.TopologyOptions{Timeout: a.flags.Timeout}
+	targets := make([]string, 0, len(names))
 	for _, name := range names {
 		if name = strings.TrimSpace(name); name != "" {
 			targets = append(targets, name)
@@ -238,16 +197,16 @@ func getTopology(ctx context.Context, flags *rootFlags, names ...string) (sonos.
 			return true
 		}
 	}
-	top, err := discoverTopology(ctx, opts)
+	top, err := a.discoverTopology(ctx, opts)
 	if err != nil {
 		return sonos.Topology{}, err
 	}
-	return refreshRoomGroups(ctx, top, flags.Timeout, targets...), nil
+	return a.refreshRoomGroups(ctx, top, targets...), nil
 }
 
-func refreshRoomGroups(ctx context.Context, top sonos.Topology, timeout time.Duration, names ...string) sonos.Topology {
+func (a *app) refreshRoomGroups(ctx context.Context, top sonos.Topology, names ...string) sonos.Topology {
 	seen := map[string]bool{top.ResponderIP: true}
-	var ips []string
+	ips := make([]string, 0, len(names))
 	for _, name := range names {
 		room, err := top.FindRoom(name)
 		if err == nil && room.IsVisible && !seen[room.IP] {
@@ -258,16 +217,17 @@ func refreshRoomGroups(ctx context.Context, top sonos.Topology, timeout time.Dur
 	if len(ips) == 0 {
 		return top
 	}
+	timeout := a.flags.Timeout
 	if timeout <= 0 || timeout > 2*time.Second {
 		timeout = 2 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	views := make([]sonos.Topology, len(ips))
+	views := make([]sonos.Topology, len(ips), len(ips)+1)
 	var queries sync.WaitGroup
 	for i, ip := range ips {
 		queries.Go(func() {
-			if view, err := newSonosClient(ip, timeout).GetTopology(ctx); err == nil {
+			if view, err := a.newClient(ip, timeout).GetTopology(ctx); err == nil {
 				views[i] = view
 			}
 		})
@@ -277,25 +237,21 @@ func refreshRoomGroups(ctx context.Context, top sonos.Topology, timeout time.Dur
 	return top.WithOwnGroups(append(views, top))
 }
 
-func resolveRoomIPs(ctx context.Context, flags *rootFlags) (speakerIP, coordinatorIP string, err error) {
-	if err := validateTarget(flags); err != nil {
-		return "", "", err
-	}
-
-	top, err := getTopology(ctx, flags, flags.Name)
+func (a *app) resolveRoomIPs(ctx context.Context) (speakerIP, coordinatorIP string, err error) {
+	top, err := a.targetTopology(ctx, a.flags.Name)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", "", ctx.Err()
 		}
-		if ip := strings.TrimSpace(flags.IP); ip != "" {
+		if ip := strings.TrimSpace(a.flags.IP); ip != "" {
 			return ip, ip, nil //nolint:nilerr // An explicit IP is the fallback when topology is unavailable.
 		}
 		return "", "", err
 	}
-	if ip := strings.TrimSpace(flags.IP); ip != "" {
+	if ip := strings.TrimSpace(a.flags.IP); ip != "" {
 		return ip, coordinatorFor(top, ip), nil
 	}
-	room, err := top.FindRoom(flags.target())
+	room, err := top.FindRoom(a.target())
 	if err != nil {
 		return "", "", err
 	}
@@ -309,10 +265,17 @@ func coordinatorFor(top sonos.Topology, ip string) string {
 	return ip
 }
 
-func coordinatorClient(ctx context.Context, flags *rootFlags) (*sonos.Client, error) {
-	_, ip, err := resolveRoomIPs(ctx, flags)
+func (a *app) coordinatorClient(ctx context.Context) (*sonos.Client, error) {
+	_, ip, err := a.resolveRoomIPs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return newSonosClient(ip, flags.Timeout), nil
+	return a.newClient(ip, a.flags.Timeout), nil
+}
+
+func (a *app) targetTopology(ctx context.Context, names ...string) (sonos.Topology, error) {
+	if err := a.validateTarget(); err != nil {
+		return sonos.Topology{}, err
+	}
+	return a.topology(ctx, names...)
 }

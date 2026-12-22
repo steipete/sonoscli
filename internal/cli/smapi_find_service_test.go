@@ -7,6 +7,7 @@ import (
 )
 
 func TestFindServiceByName(t *testing.T) {
+	t.Parallel()
 	services := []sonos.MusicServiceDescriptor{
 		{Name: "Spotify", ID: "2311"},
 		{Name: "Plex", ID: "123"},

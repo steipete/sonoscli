@@ -78,7 +78,7 @@ For single-stream playback, `sonoscli` sends the resolved title/provider as Sono
 
 ## Lifecycle
 
-The command launches the proxy in the background. On Unix, playback can continue after the terminal closes. The command stops the proxy if playlist queueing or playback setup fails. The proxy exits when the source naturally ends or after it has been idle for a short grace period.
+The command launches the proxy in the background. On Unix, playback can continue after the terminal closes. The command stops the proxy if playlist queueing or playback setup fails, or if you press Ctrl+C before playback starts. The proxy exits when the source naturally ends or after it has been idle for a short grace period.
 
 ## Startup
 

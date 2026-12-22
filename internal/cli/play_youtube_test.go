@@ -5,36 +5,29 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
-	"github.com/steipete/sonoscli/internal/sonos"
 	"github.com/steipete/sonoscli/internal/streamproxy"
 )
 
 func TestPlayYouTubeUsesSingleStreamProxy(t *testing.T) {
 	const sourceURL = "https://www.youtube.com/watch?v=abc&list=playlist"
 	const logPath = "/tmp/streamd.log"
-	originalTarget, originalLaunch, originalIP := newPlayURLTarget, launchStreamDaemon, chooseLocalIP
-	t.Cleanup(func() {
-		newPlayURLTarget, launchStreamDaemon, chooseLocalIP = originalTarget, originalLaunch, originalIP
-	})
-	chooseLocalIP = func(string) (string, error) { return "192.0.2.25", nil }
+	t.Parallel()
 	for _, state := range []string{"PLAYING", "STOPPED"} {
 		t.Run(state, func(t *testing.T) {
-			fake := &fakePlayURLClient{poll: func(context.Context) (sonos.TransportInfo, error) {
-				return sonos.TransportInfo{State: state}, nil
-			}}
-			newPlayURLTarget = func(context.Context, *rootFlags) (playURLTarget, error) {
-				return playURLTarget{client: fake, ip: "192.0.2.21"}, nil
+			t.Parallel()
+			h := newHousehold(t)
+			h.override["GetTransportInfo"] = func(*http.Request, string) (*http.Response, error) {
+				return soap("GetTransportInfo", "<CurrentTransportState>"+state+"</CurrentTransportState>"), nil
 			}
-
 			var gotConfig streamproxy.ServerConfig
 			var proxyURL string
 			var launches, stops int
-			launchStreamDaemon = func(_ context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
+			h.launch = func(_ context.Context, cfg streamproxy.ServerConfig, publicURL string) (streamDaemonInfo, error) {
 				launches++
 				gotConfig, proxyURL = cfg, publicURL
 				return streamDaemonInfo{
@@ -48,12 +41,16 @@ func TestPlayYouTubeUsesSingleStreamProxy(t *testing.T) {
   [ "$4" = "bestaudio" ] && [ "$5" = "-j" ] && [ "$6" = "--" ] &&
   [ "$7" = "`+sourceURL+`" ] || exit 1
 `+fakeYouTubeOutput)
-			cmd := newPlayYouTubeCmd(&rootFlags{Name: "Kitchen", Format: formatJSON})
+			cmd, err := h.root()
+			if err != nil {
+				t.Fatal(err)
+			}
 			var out, warnings bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&warnings)
-			cmd.SilenceErrors = true
+
 			cmd.SetArgs([]string{
+				"play", "youtube", "--ip", h.kitchen.ip, "--format", "json",
 				"--yt-dlp", ytDLP, "--ffmpeg", "fake-ffmpeg", "--media-format", "bestaudio",
 				"--title", "Custom title", "--radio", sourceURL,
 			})
@@ -66,9 +63,13 @@ func TestPlayYouTubeUsesSingleStreamProxy(t *testing.T) {
 				gotConfig.FFmpegPath != "fake-ffmpeg" || gotConfig.Format != "bestaudio" || len(gotConfig.Tracks) != 0 {
 				t.Fatalf("expected a single proxy launch with saved yt-dlp info, got %d launches and %+v", launches, gotConfig)
 			}
-			if proxyURL == "" || fake.uri != proxyURL || !strings.HasPrefix(fake.uri, "http://192.0.2.25:") ||
-				!strings.Contains(fake.meta, "Custom title") || fake.setCalls != 1 || fake.playCalls != 1 {
-				t.Fatalf("speaker calls with URI %q, metadata %q, set=%d play=%d", fake.uri, fake.meta, fake.setCalls, fake.playCalls)
+			wantRequests := []string{"Kitchen GetZoneGroupState", "Kitchen SetAVTransportURI " + proxyURL, "Kitchen Play", "Kitchen GetTransportInfo"}
+			if state == "STOPPED" {
+				wantRequests = append(wantRequests, "Kitchen GetTransportInfo")
+			}
+			h.expect(t, wantRequests...)
+			if proxyURL == "" || !strings.HasPrefix(proxyURL, "http://192.0.2.25:") || !strings.Contains(h.kitchen.meta, "Custom title") {
+				t.Fatal(proxyURL, h.kitchen.meta)
 			}
 			if !strings.Contains(warnings.String(), "Flag --radio has been deprecated") {
 				t.Fatalf("expected a radio deprecation warning on stderr, got %q", warnings.String())
@@ -97,19 +98,9 @@ func TestPlayYouTubeUsesSingleStreamProxy(t *testing.T) {
 }
 
 func TestPlayYouTubeCmdResolverError(t *testing.T) {
-	flags := &rootFlags{Name: "Kitchen", Timeout: 2 * time.Second}
-	cmd := newPlayYouTubeCmd(flags)
-
-	ytDLP := writeTestExecutable(t, "yt-dlp", "#!/bin/sh\necho boom >&2\nexit 1\n")
-
-	cmd.SetOut(newDiscardWriter())
-	cmd.SetErr(newDiscardWriter())
-	cmd.SetArgs([]string{"--yt-dlp", ytDLP, "https://www.youtube.com/watch?v=abc"})
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-	if err := cmd.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Fatalf("expected resolver error, got: %v", err)
-	}
+	t.Parallel()
+	yt := writeTestExecutable(t, "yt-dlp", "#!/bin/sh\necho boom >&2\nexit 1\n")
+	newHousehold(t).fails(t, "boom", "play", "youtube", "--name", "Kitchen", "--yt-dlp", yt, "https://www.youtube.com/watch?v=abc")
 }
 
 const fakeYouTubeOutput = `cat <<'JSON'

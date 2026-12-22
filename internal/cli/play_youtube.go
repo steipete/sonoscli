@@ -9,17 +9,16 @@ import (
 	"github.com/steipete/sonoscli/internal/ytdlp"
 )
 
-func newPlayYouTubeCmd(flags *rootFlags) *cobra.Command {
-	opts := singleStreamOptions{resolverMode: "yt-dlp", bitrate: streamproxy.DefaultBitrate}
+func newPlayYouTubeCmd(a *app) *cobra.Command {
+	opts := streamOptions{resolverMode: "yt-dlp", bitrate: streamproxy.DefaultBitrate}
 
 	cmd := &cobra.Command{
-		Use:          "youtube <url>",
-		Short:        "Play a YouTube video through the local stream proxy",
-		Long:         "A shortcut for play-url that plays one YouTube video using yt-dlp and ffmpeg.",
-		Args:         cobra.ExactArgs(1),
-		SilenceUsage: true,
+		Use:   "youtube <url>",
+		Short: "Play a YouTube video through the local stream proxy",
+		Long:  "A shortcut for play-url that plays one YouTube video using yt-dlp and ffmpeg.",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateTarget(flags); err != nil {
+			if err := a.validateTarget(); err != nil {
 				return err
 			}
 
@@ -28,7 +27,7 @@ func newPlayYouTubeCmd(flags *rootFlags) *cobra.Command {
 				return errors.New("youtube url is required")
 			}
 
-			return runSingleStream(cmd, flags, sourceURL, "play-youtube", opts)
+			return a.runSingleStream(cmd, sourceURL, "play-youtube", opts)
 		},
 	}
 

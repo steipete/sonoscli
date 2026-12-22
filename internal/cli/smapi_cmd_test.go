@@ -2,526 +2,233 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"io"
+	"fmt"
+	"html"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"strconv"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/steipete/sonoscli/internal/sonos"
 )
 
-type memTokenStore struct {
-	tokens map[string]sonos.SMAPITokenPair
-}
+const (
+	trackXML = `<mediaMetadata><id>spotify:track:abc</id><title>Gareth Emery</title><itemType>track</itemType></mediaMetadata>`
+	albumXML = `<mediaCollection><id>spotify:album:zzz</id><title>An Album</title><itemType>album</itemType></mediaCollection>`
+)
 
-func (m *memTokenStore) Has(serviceID, householdID string) bool {
-	_, ok, _ := m.Load(serviceID, householdID)
-	return ok
-}
-
-func (m *memTokenStore) Load(serviceID, householdID string) (sonos.SMAPITokenPair, bool, error) {
-	if m.tokens == nil {
-		return sonos.SMAPITokenPair{}, false, nil
-	}
-	p, ok := m.tokens[strings.TrimSpace(serviceID)+"#"+strings.TrimSpace(householdID)]
-	return p, ok, nil
-}
-
-func (m *memTokenStore) Save(serviceID, householdID string, pair sonos.SMAPITokenPair) error {
-	if m.tokens == nil {
-		m.tokens = map[string]sonos.SMAPITokenPair{}
-	}
-	m.tokens[strings.TrimSpace(serviceID)+"#"+strings.TrimSpace(householdID)] = pair
-	return nil
-}
-
-type fakeSonosSMAPIServer struct {
-	srv *httptest.Server
-
-	playCalls         atomic.Int32
-	addURIToQueueCall atomic.Int32
-	authTokenCalls    atomic.Int32
-	lastAddURIToQueue atomic.Value
-}
-
-func newFakeSonosSMAPIServer(t *testing.T) *fakeSonosSMAPIServer {
-	t.Helper()
-
-	fs := &fakeSonosSMAPIServer{}
-
-	mux := http.NewServeMux()
-
-	// Sonos device description, used by EnqueueSpotify play-from-queue path.
-	mux.HandleFunc("/xml/device_description.xml", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-		_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<root>
-  <device>
-    <deviceType>urn:schemas-upnp-org:device:ZonePlayer:1</deviceType>
-    <manufacturer>Sonos, Inc.</manufacturer>
-    <roomName>Office</roomName>
-    <UDN>uuid:RINCON_OFFICE1400</UDN>
-  </device>
-</root>`))
-	})
-
-	// UPnP SOAP endpoints.
-	mux.HandleFunc("/MusicServices/Control", func(w http.ResponseWriter, r *http.Request) {
-		action := r.Header.Get("SOAPACTION")
-		if !strings.Contains(action, "MusicServices:1#ListAvailableServices") {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		servicesXML := `<Services SchemaVersion="1">
-  <Service Id="2311" Name="Spotify" Version="1.1" Uri="http://example" SecureUri="` + fs.srv.URL + `/smapi" ContainerType="MService" Capabilities="513">
-    <Policy Auth="DeviceLink" />
-    <Presentation>
-      <PresentationMap Version="2" Uri="` + fs.srv.URL + `/pmap" />
-    </Presentation>
-  </Service>
-  <Service Id="23" Name="QQ音乐" Version="1.1" Uri="http://example" SecureUri="` + fs.srv.URL + `/smapi" ContainerType="MService" Capabilities="513">
-    <Policy Auth="AppLink" />
-    <Presentation>
-      <PresentationMap Version="2" Uri="` + fs.srv.URL + `/pmap" />
-    </Presentation>
-  </Service>
+func musicServices(h *household) {
+	h.override["ListAvailableServices"] = func(*http.Request, string) (*http.Response, error) {
+		const services = `<Services>
+<Service Id="2311" Name="Spotify" SecureUri="https://music.test/smapi"><Policy Auth="DeviceLink"/><Presentation><PresentationMap Uri="https://music.test/pmap"/></Presentation></Service>
+<Service Id="23" Name="QQ音乐" SecureUri="https://music.test/smapi"><Policy Auth="AppLink"/><Presentation><PresentationMap Uri="https://music.test/pmap"/></Presentation></Service>
+<Service Id="303" Name="Sonos Radio" SecureUri="https://music.test/smapi"><Policy Auth="DeviceLink"/><Presentation><PresentationMap Uri="https://music.test/radio"/></Presentation></Service>
+<Service Id="254" Name="TuneIn" SecureUri="https://music.test/smapi"/>
+<Service Id="270" Name="TuneIn (New)" SecureUri="https://music.test/smapi"><Policy Auth="AppLink"/></Service>
 </Services>`
-		escaped := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(servicesXML)
-		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-		_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:ListAvailableServicesResponse xmlns:u="urn:schemas-upnp-org:service:MusicServices:1">
-      <AvailableServiceDescriptorList>` + escaped + `</AvailableServiceDescriptorList>
-    </u:ListAvailableServicesResponse>
-  </s:Body>
-</s:Envelope>`))
-	})
-
-	mux.HandleFunc("/DeviceProperties/Control", func(w http.ResponseWriter, r *http.Request) {
-		action := r.Header.Get("SOAPACTION")
-		if !strings.Contains(action, "DeviceProperties:1#GetHouseholdID") {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+		return soap("ListAvailableServices", "<AvailableServiceDescriptorList>"+html.EscapeString(services)+"</AvailableServiceDescriptorList>"), nil
+	}
+	h.override["GET /pmap"] = func(*http.Request, string) (*http.Response, error) {
+		return response(200, `<SearchCategories><Category id="tracks" mappedId="search:track"/><Category id="albums" mappedId="search:album"/><Category id="radio&#x9;shows" mappedId="search:radio"/></SearchCategories>`), nil
+	}
+	h.override["GET /radio"] = func(*http.Request, string) (*http.Response, error) {
+		return response(200, `<SearchCategories><Category id="stations" mappedId="search:station"/></SearchCategories>`), nil
+	}
+	h.override["search"] = func(_ *http.Request, body string) (*http.Response, error) {
+		items := trackXML
+		switch field(body, "term") {
+		case "empty":
+			items = ""
+		case "qq":
+			items = strings.Replace(trackXML, "spotify:track:abc", "SONG:449205:ST", 1)
+		case "both":
+			items += albumXML
+		case "hits":
+			items = radioProgram
 		}
-		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-		_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:GetHouseholdIDResponse xmlns:u="urn:schemas-upnp-org:service:DeviceProperties:1">
-      <CurrentHouseholdID>Sonos_TEST</CurrentHouseholdID>
-    </u:GetHouseholdIDResponse>
-  </s:Body>
-</s:Envelope>`))
-	})
+		return soap("search", "<searchResult>"+items+"</searchResult>"), nil
+	}
+	h.override["getMetadata"] = func(*http.Request, string) (*http.Response, error) {
+		return soap("getMetadata", "<getMetadataResult>"+albumXML+trackXML+"</getMetadataResult>"), nil
+	}
+}
 
-	mux.HandleFunc("/SystemProperties/Control", func(w http.ResponseWriter, r *http.Request) {
-		action := r.Header.Get("SOAPACTION")
-		if !strings.Contains(action, "SystemProperties:1#GetString") {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+func TestSMAPIListings(t *testing.T) {
+	t.Parallel()
+	h := newHousehold(t)
+	musicServices(h)
+	for _, tc := range []struct{ cmd, plain, json, tsv string }{
+		{"services", "AUTH", "services", "QQ音乐\tAppLink\t23\t5895\thttps://music.test/smapi\nSonos Radio\tDeviceLink\t303\t77575\thttps://music.test/smapi\nSpotify\tDeviceLink\t2311\t591623\thttps://music.test/smapi\nTuneIn\tAnonymous\t254\t65031\thttps://music.test/smapi\nTuneIn (New)\tAppLink\t270\t69127\thttps://music.test/smapi\n"},
+		{"categories", "albums", "categories", "albums\nradio shows\ntracks\n"},
+		{"search gareth", "INDEX", "result", "1\ttrack\tGareth Emery\tspotify:track:abc\n"},
+		{"browse", "spotify:album:zzz", "browse", "1\talbum\tAn Album\tspotify:album:zzz\n2\ttrack\tGareth Emery\tspotify:track:abc\n"},
+	} {
+		args := strings.Fields("smapi " + tc.cmd)
+		if got := h.must(t, args...); !strings.Contains(got, tc.plain) {
+			t.Fatal(got)
 		}
-		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-		_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:GetStringResponse xmlns:u="urn:schemas-upnp-org:service:SystemProperties:1">
-      <StringValue>RINCON_DEVICEID</StringValue>
-    </u:GetStringResponse>
-  </s:Body>
-</s:Envelope>`))
-	})
+		if got := h.must(t, append(args, "--format", "json")...); !strings.Contains(got, `"`+tc.json+`":`) || !strings.Contains(got, h.office.ip) {
+			t.Fatal(got)
+		}
+		if got := h.must(t, append(args, "--format", "tsv")...); got != tc.tsv {
+			t.Fatalf("%q want %q", got, tc.tsv)
+		}
+	}
+}
 
-	mux.HandleFunc("/MediaRenderer/AVTransport/Control", func(w http.ResponseWriter, r *http.Request) {
-		action := r.Header.Get("SOAPACTION")
-		switch {
-		case strings.Contains(action, "AVTransport:1#AddURIToQueue"):
-			bodyBytes, _ := io.ReadAll(r.Body)
-			_ = r.Body.Close()
-			fs.lastAddURIToQueue.Store(string(bodyBytes))
-			fs.addURIToQueueCall.Add(1)
-			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-			_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <u:AddURIToQueueResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
-      <FirstTrackNumberEnqueued>1</FirstTrackNumberEnqueued>
-    </u:AddURIToQueueResponse>
-  </s:Body>
-</s:Envelope>`))
-		case strings.Contains(action, "AVTransport:1#SetAVTransportURI"):
-			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:SetAVTransportURIResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"></u:SetAVTransportURIResponse></s:Body></s:Envelope>`))
-		case strings.Contains(action, "AVTransport:1#Seek"):
-			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:SeekResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"></u:SeekResponse></s:Body></s:Envelope>`))
-		case strings.Contains(action, "AVTransport:1#Play"):
-			fs.playCalls.Add(1)
-			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:PlayResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"></u:PlayResponse></s:Body></s:Envelope>`))
-		default:
-			w.WriteHeader(http.StatusInternalServerError)
+func TestSMAPISelection(t *testing.T) {
+	t.Parallel()
+	for _, line := range []string{"smapi search both --index 1", "smapi browse --index 2"} {
+		h := newHousehold(t)
+		musicServices(h)
+		out := h.must(t, append(strings.Fields(line), "--ip", h.den.ip, "--open", "--format", "json")...)
+		if !strings.Contains(out, `"selected":`) || !strings.Contains(out, "spotify:track:abc") || h.office.state != "PLAYING" || len(h.office.queue) != 1 || !strings.Contains(h.office.queue[0].URI, "track%3aabc") {
+			t.Fatalf("%s %v", out, h.requests)
+		}
+		h.fails(t, "--index 3 out of range (got 2 results)", append(strings.Fields(line), "--index", "3", "--name", "Den", "--enqueue")...)
+	}
+	h := newHousehold(t)
+	musicServices(h)
+	out := h.must(t, "smapi", "search", "qq", "--service", "QQ", "--enqueue", "--name", "Den", "--format", "json")
+	if !strings.Contains(out, `"selected":`) || !strings.Contains(out, "SONG:449205:ST") || len(h.office.queue) != 1 || h.office.state == "PLAYING" {
+		t.Fatal(out)
+	}
+	item := h.office.queue[0]
+	if item.URI != "soco://0fffffffSONG%253A449205%253AST?sid=23&sn=0" || !strings.Contains(item.ResMD, `item id="0fffffffSONG%3A449205%3AST"`) || !strings.Contains(item.ResMD, "SA_RINCON5895_") {
+		t.Fatal(item)
+	}
+}
+
+func TestSMAPIResolution(t *testing.T) {
+	t.Parallel()
+	h := newHousehold(t)
+	musicServices(h)
+	h.discoverTopology = func(ctx context.Context, opts sonos.TopologyOptions) (sonos.Topology, error) {
+		top, err := h.newClient(h.den.ip, opts.Timeout).GetTopology(ctx)
+		if opts.Match == nil || !opts.Match(top) {
+			t.Error("should accept first authoritative reply")
+		}
+		return top, err
+	}
+	h.must(t, "smapi", "services")
+	h.expect(t, "Den GetZoneGroupState", "Den ListAvailableServices")
+	h.requests = nil
+	h.reject("GetZoneGroupState")
+	h.must(t, "smapi", "services", "--ip", " "+h.kitchen.ip+" ")
+	h.expect(t, "Kitchen GetZoneGroupState", "Kitchen ListAvailableServices")
+}
+
+func TestTuneIn(t *testing.T) {
+	t.Parallel()
+	h := newHousehold(t)
+	musicServices(h)
+	if got := h.must(t, "smapi", "categories", "--service", "TuneIn", "--format", "tsv"); got != "podcasts\nstations\n" {
+		t.Fatal(got)
+	}
+	h.override["search"] = func(_ *http.Request, body string) (*http.Response, error) {
+		if !strings.Contains(body, "<id>search:station</id><term>news</term><index>0</index><count>10</count>") {
+			t.Error(body)
+		}
+		return soap("search", "<searchResult>"+radioStream+"</searchResult>"), nil
+	}
+	if got := h.must(t, "smapi", "search", "news", "--service", "TuneIn", "--category", "stations"); !strings.Contains(got, "First Station") {
+		t.Fatal(got)
+	}
+	h.override["getAppLink"] = func(_ *http.Request, body string) (*http.Response, error) {
+		if !strings.Contains(body, "<householdId>Sonos_TEST</householdId><hardware>CLI</hardware><osVersion>1.0</osVersion><sonosAppName>sonoscli</sonosAppName><callbackPath>") {
+			t.Error(body)
+		}
+		return soap("getAppLink", "<getAppLinkResult><authorizeAccount><appUrl>https://music.test/link</appUrl></authorizeAccount></getAppLinkResult>"), nil
+	}
+	if got := h.must(t, "auth", "smapi", "begin", "--service", "TuneIn (New)"); !strings.Contains(got, "https://music.test/link") {
+		t.Fatal(got)
+	}
+}
+
+func TestAuthSMAPI(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		h := newHousehold(t)
+		musicServices(h)
+		h.override["getDeviceLinkCode"] = func(*http.Request, string) (*http.Response, error) {
+			return soap("getDeviceLinkCode", "<getDeviceLinkCodeResult><linkCode>ABCD</linkCode><regUrl>https://music.test/link</regUrl><linkDeviceId>DEVX</linkDeviceId></getDeviceLinkCodeResult>"), nil
+		}
+		if got := h.must(t, "auth", "smapi", "begin", "--format", "json"); !strings.Contains(got, `"linkCode": "ABCD"`) {
+			t.Fatal(got)
+		}
+		if got := h.must(t, "smapi", "auth", "begin"); !strings.Contains(got, "--code ABCD --wait 5m --link-device-id DEVX") {
+			t.Fatal(got)
+		}
+		calls := 0
+		h.override["getDeviceAuthToken"] = func(*http.Request, string) (*http.Response, error) {
+			calls++
+			if calls%2 == 1 {
+				return response(500, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>SOAP-ENV:Server</faultcode><faultstring>NOT_LINKED_RETRY</faultstring></s:Fault></s:Body></s:Envelope>`), nil
+			}
+			return soap("getDeviceAuthToken", "<getDeviceAuthTokenResult><authToken>linked</authToken></getDeviceAuthTokenResult>"), nil
+		}
+		args := []string{"auth", "smapi", "complete", "--code", "ABCD", "--wait", "5m"}
+		if got := h.must(t, append(args, "--format", "json")...); !strings.Contains(got, `"authToken": "linked"`) || h.stderr.Len() != 0 || calls != 2 {
+			t.Fatal(got, calls)
+		}
+		pair, ok, err := sonos.NewSMAPITokenStore(h.configDir).Load("2311", "Sonos_TEST")
+		if err != nil || !ok || pair.AuthToken != "linked" || pair.PrivateKey != "" {
+			t.Fatalf("link save: %v, %v", ok, err)
+		}
+		h.must(t, args...)
+		if got := h.stderr.String(); got != "Waiting for linking to complete...\n.\n" {
+			t.Fatalf("%q", got)
 		}
 	})
+}
 
-	// Presentation map for search categories.
-	mux.HandleFunc("/pmap", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-		_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<PresentationMap>
-  <Nested>
-    <SearchCategories>
-      <Category id="tracks" mappedId="search:track"/>
-      <Category id="albums" mappedId="search:album"/>
-      <Category id="radio&#x9;shows" mappedId="search:radio"/>
-    </SearchCategories>
-  </Nested>
-</PresentationMap>`))
-	})
-
-	// SMAPI endpoint.
-	mux.HandleFunc("/smapi", func(w http.ResponseWriter, r *http.Request) {
-		action := strings.Trim(r.Header.Get("SOAPACTION"), `"`)
-		bodyBytes, _ := io.ReadAll(r.Body)
-		_ = r.Body.Close()
-		body := string(bodyBytes)
-		switch action {
-		case "http://www.sonos.com/Services/1.1#getDeviceLinkCode":
-			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-			_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <getDeviceLinkCodeResponse xmlns="http://www.sonos.com/Services/1.1">
-      <getDeviceLinkCodeResult>
-        <regUrl>https://example.invalid/link</regUrl>
-        <linkCode>ABCD</linkCode>
-        <linkDeviceId>DEVX</linkDeviceId>
-      </getDeviceLinkCodeResult>
-    </getDeviceLinkCodeResponse>
-  </s:Body>
-</s:Envelope>`))
-		case "http://www.sonos.com/Services/1.1#getDeviceAuthToken":
-			call := fs.authTokenCalls.Add(1)
-			// First call: NOT_LINKED_RETRY fault; second call: success.
-			if call == 1 {
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <s:Fault>
-      <faultcode>SOAP-ENV:Server</faultcode>
-      <faultstring>NOT_LINKED_RETRY</faultstring>
-      <detail/>
-    </s:Fault>
-  </s:Body>
-</s:Envelope>`))
+func TestSMAPITokenRefresh(t *testing.T) {
+	t.Parallel()
+	for _, failSave := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed save=%t", failSave), func(t *testing.T) {
+			t.Parallel()
+			h := newHousehold(t)
+			musicServices(h)
+			store := sonos.NewSMAPITokenStore(h.configDir)
+			if err := store.Save("2311", "Sonos_TEST", sonos.SMAPITokenPair{AuthToken: "old"}); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			h.override["search"] = func(_ *http.Request, body string) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					var key string
+					if failSave {
+						key = "key"
+						path := filepath.Join(h.configDir, "smapi_tokens.json")
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Mkdir(path, 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return response(500, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>Client.TokenRefreshRequired</faultcode><detail><authToken>new</authToken><privateKey>`+key+`</privateKey></detail></s:Fault></s:Body></s:Envelope>`), nil
+				}
+				if !strings.Contains(body, "<token>new</token>") {
+					t.Error("retry did not use refreshed token")
+				}
+				return soap("search", "<searchResult>"+trackXML+"</searchResult>"), nil
+			}
+			if failSave {
+				h.fails(t, "save refreshed SMAPI credentials", "smapi", "search", "song")
+				if calls != 1 {
+					t.Fatal("retry after failed save")
+				}
 				return
 			}
-			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-			_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <getDeviceAuthTokenResponse xmlns="http://www.sonos.com/Services/1.1">
-      <getDeviceAuthTokenResult>
-        <authToken>tok</authToken>
-        <privateKey>key</privateKey>
-      </getDeviceAuthTokenResult>
-    </getDeviceAuthTokenResponse>
-  </s:Body>
-</s:Envelope>`))
-		case "http://www.sonos.com/Services/1.1#search":
-			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-			if strings.Contains(body, "<term>qq</term>") {
-				_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <searchResponse xmlns="http://www.sonos.com/Services/1.1">
-      <searchResult>
-        <index>0</index>
-        <count>1</count>
-        <total>1</total>
-        <mediaMetadata>
-          <id>SONG:449205:ST</id>
-          <itemType>track</itemType>
-          <title>稻香</title>
-          <mimeType>audio/mp4</mimeType>
-          <summary></summary>
-        </mediaMetadata>
-      </searchResult>
-    </searchResponse>
-  </s:Body>
-</s:Envelope>`))
-				return
+			h.must(t, "smapi", "search", "song")
+			pair, ok, err := store.Load("2311", "Sonos_TEST")
+			if err != nil || !ok || pair.AuthToken != "new" || pair.PrivateKey != "" || calls != 2 {
+				t.Fatalf("refreshed credentials missing: %v, calls %d", err, calls)
 			}
-			_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <searchResponse xmlns="http://www.sonos.com/Services/1.1">
-      <searchResult>
-        <index>0</index>
-        <count>1</count>
-        <total>1</total>
-        <mediaMetadata>
-          <id>spotify:track:abc</id>
-          <itemType>track</itemType>
-          <title>Gareth Emery</title>
-          <mimeType>audio/x-spotify</mimeType>
-          <summary></summary>
-        </mediaMetadata>
-      </searchResult>
-    </searchResponse>
-  </s:Body>
-</s:Envelope>`))
-		case "http://www.sonos.com/Services/1.1#getMetadata":
-			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-			_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <getMetadataResponse xmlns="http://www.sonos.com/Services/1.1">
-      <getMetadataResult>
-        <index>0</index>
-        <count>2</count>
-        <total>2</total>
-        <mediaCollection>
-          <id>spotify:album:zzz</id>
-          <itemType>album</itemType>
-          <title>An Album</title>
-          <summary></summary>
-        </mediaCollection>
-        <mediaMetadata>
-          <id>spotify:track:abc</id>
-          <itemType>track</itemType>
-          <title>Gareth Emery</title>
-          <mimeType>audio/x-spotify</mimeType>
-          <summary></summary>
-        </mediaMetadata>
-      </getMetadataResult>
-    </getMetadataResponse>
-  </s:Body>
-</s:Envelope>`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-
-	fs.srv = httptest.NewServer(mux)
-	t.Cleanup(fs.srv.Close)
-	return fs
-}
-
-func TestSMAPICategoriesCmd_PlainAndJSON(t *testing.T) {
-	fs := newFakeSonosSMAPIServer(t)
-	u, _ := url.Parse(fs.srv.URL)
-	port, _ := strconv.Atoi(u.Port())
-
-	oldNew := newSonosClient
-	oldStore := newSMAPITokenStore
-	t.Cleanup(func() {
-		newSonosClient = oldNew
-		newSMAPITokenStore = oldStore
-	})
-
-	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{IP: u.Hostname(), Port: port, HTTP: fs.srv.Client()}
-	}
-	newSMAPITokenStore = func() (sonos.SMAPITokenStore, error) {
-		return &memTokenStore{}, nil
-	}
-
-	flags := &rootFlags{IP: u.Hostname(), Timeout: time.Second, Format: formatPlain}
-	out, err := execute(t, newSMAPICategoriesCmd(flags), "--service", "Spotify")
-	if err != nil {
-		t.Fatalf("categories: %v", err)
-	}
-	if !strings.Contains(out, "albums") || !strings.Contains(out, "tracks") {
-		t.Fatalf("unexpected output: %q", out)
-	}
-
-	flagsJSON := &rootFlags{IP: u.Hostname(), Timeout: time.Second, Format: formatJSON}
-	out2, err := execute(t, newSMAPICategoriesCmd(flagsJSON), "--service", "Spotify")
-	if err != nil {
-		t.Fatalf("categories json: %v", err)
-	}
-	if !strings.Contains(out2, "\"categories\"") || !strings.Contains(out2, "tracks") {
-		t.Fatalf("unexpected json: %q", out2)
-	}
-}
-
-func TestSMAPISearchCmd_OpenPlaysOnSonos(t *testing.T) {
-	fs := newFakeSonosSMAPIServer(t)
-	u, _ := url.Parse(fs.srv.URL)
-	port, _ := strconv.Atoi(u.Port())
-
-	oldNew := newSonosClient
-	oldStore := newSMAPITokenStore
-	t.Cleanup(func() {
-		newSonosClient = oldNew
-		newSMAPITokenStore = oldStore
-	})
-
-	store := &memTokenStore{}
-	_ = store.Save("2311", "Sonos_TEST", sonos.SMAPITokenPair{AuthToken: "t", PrivateKey: "k"})
-	newSMAPITokenStore = func() (sonos.SMAPITokenStore, error) { return store, nil }
-
-	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{IP: u.Hostname(), Port: port, HTTP: fs.srv.Client()}
-	}
-
-	flags := &rootFlags{IP: u.Hostname(), Timeout: 2 * time.Second, Format: formatJSON}
-	out, err := execute(t, newSMAPISearchCmd(flags), "--service", "Spotify", "--category", "tracks", "--open", "--index", "1", "gareth")
-	if err != nil {
-		t.Fatalf("smapi search --open: %v", err)
-	}
-	if !strings.Contains(out, "\"result\"") || !strings.Contains(out, "spotify:track:abc") {
-		t.Fatalf("unexpected output: %q", out)
-	}
-	if fs.playCalls.Load() == 0 {
-		t.Fatalf("expected Play to be called")
-	}
-}
-
-func TestSMAPISearchCmd_EnqueuesNonSpotifyServiceItem(t *testing.T) {
-	fs := newFakeSonosSMAPIServer(t)
-	u, _ := url.Parse(fs.srv.URL)
-	port, _ := strconv.Atoi(u.Port())
-
-	oldNew := newSonosClient
-	oldStore := newSMAPITokenStore
-	t.Cleanup(func() {
-		newSonosClient = oldNew
-		newSMAPITokenStore = oldStore
-	})
-
-	store := &memTokenStore{}
-	_ = store.Save("23", "Sonos_TEST", sonos.SMAPITokenPair{AuthToken: "t", PrivateKey: "k"})
-	newSMAPITokenStore = func() (sonos.SMAPITokenStore, error) { return store, nil }
-
-	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{IP: u.Hostname(), Port: port, HTTP: fs.srv.Client()}
-	}
-
-	flags := &rootFlags{IP: u.Hostname(), Timeout: 2 * time.Second, Format: formatJSON}
-	out, err := execute(t, newSMAPISearchCmd(flags), "--service", "QQ音乐", "--category", "tracks", "--enqueue", "--index", "1", "qq")
-	if err != nil {
-		t.Fatalf("smapi search --enqueue: %v", err)
-	}
-	if !strings.Contains(out, "\"selected\"") || !strings.Contains(out, "SONG:449205:ST") {
-		t.Fatalf("unexpected output: %q", out)
-	}
-	body, _ := fs.lastAddURIToQueue.Load().(string)
-	if !strings.Contains(body, "<EnqueuedURI>soco://0fffffffSONG%253A449205%253AST?sid=23&amp;sn=0</EnqueuedURI>") {
-		t.Fatalf("expected SoCo-compatible SMAPI enqueue URI, body: %s", body)
-	}
-	if !strings.Contains(body, `item id=&#34;0fffffffSONG%3A449205%3AST&#34;`) {
-		t.Fatalf("expected SoCo-compatible DIDL item id, body: %s", body)
-	}
-	if !strings.Contains(body, "SA_RINCON5895_") {
-		t.Fatalf("expected AppLink SMAPI service descriptor, body: %s", body)
-	}
-	if fs.playCalls.Load() != 0 {
-		t.Fatalf("enqueue-only should not call Play")
-	}
-}
-
-func TestSMAPIBrowseCmd_TableOutput(t *testing.T) {
-	fs := newFakeSonosSMAPIServer(t)
-	u, _ := url.Parse(fs.srv.URL)
-	port, _ := strconv.Atoi(u.Port())
-
-	oldNew := newSonosClient
-	oldStore := newSMAPITokenStore
-	t.Cleanup(func() {
-		newSonosClient = oldNew
-		newSMAPITokenStore = oldStore
-	})
-
-	store := &memTokenStore{}
-	_ = store.Save("2311", "Sonos_TEST", sonos.SMAPITokenPair{AuthToken: "t", PrivateKey: "k"})
-	newSMAPITokenStore = func() (sonos.SMAPITokenStore, error) { return store, nil }
-
-	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{IP: u.Hostname(), Port: port, HTTP: fs.srv.Client()}
-	}
-
-	flags := &rootFlags{IP: u.Hostname(), Timeout: 2 * time.Second, Format: formatPlain}
-	out, err := execute(t, newSMAPIBrowseCmd(flags), "--service", "Spotify", "--id", "root", "--limit", "2")
-	if err != nil {
-		t.Fatalf("smapi browse: %v", err)
-	}
-	if !strings.Contains(out, "INDEX") || !strings.Contains(out, "spotify:track:abc") || !strings.Contains(out, "spotify:album:zzz") {
-		t.Fatalf("unexpected output: %q", out)
-	}
-}
-
-func TestAuthSMAPI_BeginAndCompleteWithWait(t *testing.T) {
-	fs := newFakeSonosSMAPIServer(t)
-	u, _ := url.Parse(fs.srv.URL)
-	port, _ := strconv.Atoi(u.Port())
-
-	oldNew := newSonosClient
-	oldStore := newSMAPITokenStore
-	t.Cleanup(func() {
-		newSonosClient = oldNew
-		newSMAPITokenStore = oldStore
-	})
-
-	store := &memTokenStore{}
-	newSMAPITokenStore = func() (sonos.SMAPITokenStore, error) { return store, nil }
-
-	newSonosClient = func(ip string, timeout time.Duration) *sonos.Client {
-		return &sonos.Client{IP: u.Hostname(), Port: port, HTTP: fs.srv.Client()}
-	}
-
-	flagsBegin := &rootFlags{IP: u.Hostname(), Timeout: time.Second, Format: formatJSON}
-	out, err := execute(t, newSMAPIAuthBeginCmd(flagsBegin), "--service", "Spotify")
-	if err != nil {
-		t.Fatalf("auth begin: %v", err)
-	}
-	if !strings.Contains(out, "\"linkCode\"") || !strings.Contains(out, "ABCD") {
-		t.Fatalf("unexpected output: %q", out)
-	}
-
-	flagsComplete := &rootFlags{IP: u.Hostname(), Timeout: time.Second, Format: formatJSON}
-	out2, err := execute(t, newSMAPIAuthCompleteCmd(flagsComplete), "--service", "Spotify", "--code", "ABCD", "--wait", "60ms")
-	if err != nil {
-		t.Fatalf("auth complete: %v", err)
-	}
-	if !strings.Contains(out2, "\"token\"") || !strings.Contains(out2, "\"authToken\"") {
-		t.Fatalf("unexpected output: %q", out2)
-	}
-	if fs.authTokenCalls.Load() < 2 {
-		t.Fatalf("expected polling retries, got %d calls", fs.authTokenCalls.Load())
-	}
-	if !store.Has("2311", "Sonos_TEST") {
-		t.Fatalf("expected token to be stored")
-	}
-}
-
-func TestSMAPISearchCmd_OpenRequiresTarget(t *testing.T) {
-	flags := &rootFlags{Timeout: time.Second, Format: formatPlain}
-	_, err := execute(t, newSMAPISearchCmd(flags), "--open", "hello")
-	if err == nil || !strings.Contains(err.Error(), "require --ip or --name") {
-		t.Fatalf("expected missing target error, got: %v", err)
-	}
-}
-
-func TestCompleteSMAPIAuth_RespectsContextCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	attempts := 0
-	_, err := completeSMAPIAuth(ctx, 5*time.Second, func(context.Context) (sonos.SMAPITokenPair, error) {
-		attempts++
-		if attempts == 1 {
-			cancel()
-		}
-		return sonos.SMAPITokenPair{}, errors.New("NOT_LINKED_RETRY")
-	})
-	if err == nil || !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected error")
+		})
 	}
 }

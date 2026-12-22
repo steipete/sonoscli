@@ -21,6 +21,8 @@ internal/scenes/           # Scene snapshots and storage
 internal/appconfig/        # Local defaults and config.json storage
 ```
 
+`internal/cli` builds the whole command tree from one `app` value. It holds the global flags, the config and cache directories, and the functions that reach speakers. There is no package-level state, so tests build their own `app` against an in-memory household and run in parallel.
+
 ## Command flow
 
 Commands that need a speaker follow the same targeting path:
@@ -68,7 +70,7 @@ The daemon keeps Sonos on a simple MP3 stream while your machine handles the mes
 - HLS-only YouTube formats are downloaded by `yt-dlp` and piped into `ffmpeg`;
 - YouTube / YouTube Music playlists expose one local MP3 path per track, then queue those paths with Sonos metadata. The proxy prepares the first two tracks at startup and looks ahead one track on each GET. Requests for the same track share preparation, which continues if a probe disconnects.
 
-The proxy exits after EOF or an idle timeout. On Unix, it runs in a separate session to survive terminal closure. The foreground command stops it if setting up playback or queueing tracks fails.
+The proxy exits after EOF or an idle timeout. Requests from the speaker, including `HEAD` probes while a playlist is queued, reset that timeout. On Unix, it runs in a separate session to survive terminal closure. The foreground command stops it if setting up playback or queueing tracks fails, or if you interrupt the command before playback starts.
 
 The proxy sends headers immediately and uses paced one-second chunks of silent MP3 if source audio takes longer than a second. Its token-protected health endpoint distinguishes waiting for real audio, sending real audio, and completed delivery. The foreground command checks both AVTransport and proxy health at startup. A source that delivers no audio within 45 seconds is dropped. Playback that is not confirmed within 50 seconds is an error. A completed single-item proxy stays available for three idle seconds so the speaker can reconnect after a probe.
 
@@ -80,7 +82,7 @@ The CLI supports three output formats.
 - `json` — stable shape; suitable for `jq` and dashboards.
 - `tsv` — easy `cut`/`awk`-able row format.
 
-Errors go to stderr with a non-zero exit code. `--debug` adds a structured trace to stderr. SOAP entries record the action, endpoint, response status, byte count, elapsed time, and request errors. Spotify and SMAPI enqueue diagnostics can also include item URIs and DIDL metadata.
+Errors go to stderr with a non-zero exit code. Commands stopped by Ctrl+C or SIGTERM exit with 130 and print no error, except `watch`, which exits with 0. A second Ctrl+C ends the process at once. `--debug` adds a structured trace to stderr. SOAP entries record the action, endpoint, response status, byte count, elapsed time, and request errors. Spotify and SMAPI enqueue diagnostics can also include item URIs and DIDL metadata.
 
 ## Configuration
 

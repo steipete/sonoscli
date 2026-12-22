@@ -7,6 +7,7 @@ import (
 )
 
 func TestVersionMatchesLatestChangelogRelease(t *testing.T) {
+	t.Parallel()
 	body, err := os.ReadFile("../../CHANGELOG.md")
 	if err != nil {
 		t.Fatalf("read changelog: %v", err)

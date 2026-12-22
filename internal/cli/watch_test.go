@@ -2,10 +2,11 @@ package cli
 
 import "testing"
 
-func TestListenIPForRemote_Localhost(t *testing.T) {
-	ip, err := listenIPForRemote("127.0.0.1")
+func TestLocalIPForRemote_Localhost(t *testing.T) {
+	t.Parallel()
+	ip, err := localIPForRemote(t.Context(), "127.0.0.1:1900")
 	if err != nil {
-		t.Fatalf("listenIPForRemote: %v", err)
+		t.Fatalf("localIPForRemote: %v", err)
 	}
 	if ip != "127.0.0.1" {
 		t.Fatalf("unexpected ip: %q", ip)

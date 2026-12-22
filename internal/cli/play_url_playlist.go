@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -12,36 +12,6 @@ import (
 	"github.com/steipete/sonoscli/internal/streamproxy"
 	"github.com/steipete/sonoscli/internal/ytdlp"
 )
-
-type playlistClient interface {
-	RemoveAllTracksFromQueue(ctx context.Context) error
-	AddURIToQueue(ctx context.Context, enqueuedURI, enqueuedMeta string, desiredFirstTrackNumber int, enqueueAsNext bool) (firstTrackNumber int, err error)
-	PlayFromQueueTrack(ctx context.Context, oneBasedTrackNumber int) error
-	GetTransportInfo(context.Context) (sonos.TransportInfo, error)
-}
-
-type playlistTarget struct {
-	client playlistClient
-	ip     string
-}
-
-var newPlaylistTarget = func(ctx context.Context, flags *rootFlags) (playlistTarget, error) {
-	c, err := coordinatorClient(ctx, flags)
-	if err != nil {
-		return playlistTarget{}, err
-	}
-	return playlistTarget{client: c, ip: c.IP}, nil
-}
-
-// playlistRunOptions bundles the per-call configuration for runPlayURLPlaylist.
-type playlistRunOptions struct {
-	YTDLPPath   string
-	FFmpegPath  string
-	MediaFormat string
-	Bitrate     string
-	Port        int
-	Limit       int
-}
 
 // looksLikePlaylistURL returns true when a URL is unambiguously a YouTube or
 // YouTube Music playlist page: `?list=` is present and there's no video id to
@@ -62,14 +32,11 @@ func looksLikePlaylistURL(rawURL string) bool {
 	return strings.TrimSpace(q.Get("list")) != "" && strings.TrimSpace(q.Get("v")) == ""
 }
 
-// runPlayURLPlaylist enumerates rawURL with yt-dlp, queues every track on the
-// targeted speaker, and starts playback at track 1. It is invoked by the
-// play-url command when playlist mode is selected (auto-detect or `--playlist`).
-func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opts playlistRunOptions) error {
-	if opts.Limit < 0 {
-		return fmt.Errorf("--playlist-limit must be >= 0")
+func (a *app) runPlayURLPlaylist(cmd *cobra.Command, rawURL string, opts streamOptions) error {
+	if opts.limit < 0 {
+		return errors.New("--playlist-limit must be >= 0")
 	}
-	tracks, err := (ytdlp.Runner{Path: opts.YTDLPPath}).Playlist(cmd.Context(), rawURL, opts.Limit)
+	tracks, err := (ytdlp.Runner{Path: opts.ytDLPPath}).Playlist(cmd.Context(), rawURL, opts.limit)
 	if err != nil {
 		return err
 	}
@@ -77,28 +44,24 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 		return fmt.Errorf("yt-dlp returned no playlist items for %q", rawURL)
 	}
 
-	target, err := newPlaylistTarget(cmd.Context(), flags)
+	ctx := cmd.Context()
+	_, ip, err := a.resolveRoomIPs(ctx)
 	if err != nil {
 		return err
 	}
-
-	localIP, err := chooseLocalIP(target.ip)
+	// Sonos probes each enqueued URI (HEAD, sometimes a short GET). A single
+	// AddURIToQueue can exceed the default 15s, and a playlist can take minutes.
+	queue := a.newClient(ip, max(a.flags.Timeout, 60*time.Second))
+	cfg, base, err := a.streamConfig(ctx, ip, opts)
 	if err != nil {
 		return err
 	}
-	listenPort := opts.Port
-	if listenPort == 0 {
-		listenPort, err = freeTCPPort()
-		if err != nil {
-			return err
-		}
-	}
-
-	proxyTracks := make([]streamproxy.Track, 0, len(tracks))
+	cfg.IdleTimeout = 60 * time.Second
+	cfg.Tracks = make([]streamproxy.Track, 0, len(tracks))
 	queueURIs := make([]string, 0, len(tracks))
 	for i, t := range tracks {
 		trackPath := privateStreamPath(fmt.Sprintf("track-%03d.mp3", i+1))
-		proxyTracks = append(proxyTracks, streamproxy.Track{
+		cfg.Tracks = append(cfg.Tracks, streamproxy.Track{
 			Path: trackPath,
 			Source: streamproxy.Source{
 				URL:             t.URL,
@@ -108,20 +71,11 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 				DurationSeconds: t.Duration.Seconds(),
 			},
 		})
-		queueURIs = append(queueURIs, fmt.Sprintf("http://%s:%d%s", localIP, listenPort, trackPath))
+		queueURIs = append(queueURIs, base+trackPath)
 	}
 
-	cfg := streamproxy.ServerConfig{
-		Tracks:      proxyTracks,
-		Addr:        fmt.Sprintf("0.0.0.0:%d", listenPort),
-		YTDLPPath:   opts.YTDLPPath,
-		FFmpegPath:  opts.FFmpegPath,
-		Format:      opts.MediaFormat,
-		Bitrate:     opts.Bitrate,
-		IdleTimeout: 60 * time.Second,
-	}
 	// Use the first track's path for daemon readiness probing.
-	daemon, err := launchStreamDaemon(cmd.Context(), cfg, queueURIs[0])
+	daemon, err := a.launch(ctx, cfg, queueURIs[0])
 	if err != nil {
 		return err
 	}
@@ -132,22 +86,13 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 		}
 	}()
 
-	// Sonos AddURIToQueue probes each enqueued URI (HEAD, sometimes a short
-	// GET) before returning. With long playlists and the proxy on the same
-	// LAN this comfortably outruns the default 15 s --timeout, especially
-	// when the speaker is also pre-fetching audio for the currently playing
-	// track. Use a per-operation timeout that covers the whole queue
-	// build-out independently of --timeout.
-	queueCtx, cancelQueue := context.WithTimeout(cmd.Context(), 60*time.Second)
-	defer cancelQueue()
-
-	if err := target.client.RemoveAllTracksFromQueue(queueCtx); err != nil {
+	if err := queue.RemoveAllTracksFromQueue(ctx); err != nil {
 		return err
 	}
 	firstTrackNum := 0
 	for i, uri := range queueURIs {
 		meta := sonos.BuildStreamProxyTrackMeta(tracks[i].Title, tracks[i].Provider, uri, tracks[i].Duration)
-		first, err := target.client.AddURIToQueue(queueCtx, uri, meta, 0, false)
+		first, err := queue.AddURIToQueue(ctx, uri, meta, 0, false)
 		if err != nil {
 			return fmt.Errorf("AddURIToQueue track %d: %w", i+1, err)
 		}
@@ -158,10 +103,11 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 	if firstTrackNum <= 0 {
 		firstTrackNum = 1
 	}
-	if err := target.client.PlayFromQueueTrack(queueCtx, firstTrackNum); err != nil {
+	c := a.newClient(ip, a.flags.Timeout)
+	if err := c.PlayFromQueueTrack(ctx, firstTrackNum); err != nil {
 		return err
 	}
-	state, err := waitForStreamPlayback(cmd.Context(), target.client.GetTransportInfo, daemon)
+	state, err := waitForStreamPlayback(ctx, c, daemon)
 	if err != nil {
 		return err
 	}
@@ -171,7 +117,7 @@ func runPlayURLPlaylist(cmd *cobra.Command, flags *rootFlags, rawURL string, opt
 	for i, t := range tracks {
 		out[i] = map[string]any{"index": i + 1, "title": t.Title, "uri": queueURIs[i], "sourceUrl": t.URL}
 	}
-	return writeOK(cmd, flags, "play-url", map[string]any{
+	return a.writeOK(cmd, "play-url", map[string]any{
 		"sourceUrl":  rawURL,
 		"playlist":   true,
 		"trackCount": len(tracks),

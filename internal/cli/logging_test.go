@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"log/slog"
 	"strings"
 	"testing"
@@ -11,12 +10,11 @@ func TestEnableDebugLoggingEmitsDebug(t *testing.T) {
 	prev := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	var buf bytes.Buffer
-	enableDebugLoggingTo(&buf)
+	h := newHousehold(t)
 
+	h.must(t, "--debug", "config", "path")
 	slog.Debug("hello", "k", "v")
-
-	out := buf.String()
+	out := h.stderr.String()
 	if !strings.Contains(out, "hello") {
 		t.Fatalf("expected debug output to contain message, got: %q", out)
 	}

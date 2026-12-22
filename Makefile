@@ -1,10 +1,15 @@
-.PHONY: fmt fmt-check lint test race coverage build build-darwin ci docs-site
+.PHONY: fmt lint vet test race coverage build build-darwin ci docs-site
 
 fmt:
-	gofmt -w .
+	golangci-lint fmt
 
-fmt-check:
-	@test -z "$$(gofmt -l .)"
+# Also checks formatting.
+lint:
+	golangci-lint run
+
+# lint already vets this platform; the stream daemon has separate Windows code.
+vet:
+	GOOS=windows go vet ./...
 
 test:
 	go test ./...
@@ -12,15 +17,13 @@ test:
 race:
 	go test -race ./...
 
+# $(call cover,<packages>,<minimum percent>)
+cover = go test $(1) -coverprofile=coverage.out -covermode=atomic && \
+	go tool cover -func=coverage.out | awk -v min=$(2) 'END { got = $$3 + 0; print "coverage $(1): " got "% (minimum " min "%)"; exit got < min + 0 }'
+
 coverage:
-	go test ./... -coverprofile=coverage.out -covermode=atomic
-	@total="$$(go tool cover -func=coverage.out | tail -n 1 | awk '{print $$3}' | sed 's/%//')"; \
-	echo "total coverage: $${total}%"; \
-	awk -v cov="$${total}" 'BEGIN { exit !(cov+0 >= 75.0) }' || { echo "coverage floor not met (min 75.0%)"; exit 1; }
-	go test ./internal/streamproxy -coverprofile=streamproxy-coverage.out -covermode=atomic
-	@total="$$(go tool cover -func=streamproxy-coverage.out | tail -n 1 | awk '{print $$3}' | sed 's/%//')"; \
-	echo "stream proxy coverage: $${total}%"; \
-	awk -v cov="$${total}" 'BEGIN { exit !(cov+0 >= 85.0) }' || { echo "stream proxy coverage floor not met (min 85.0%)"; exit 1; }
+	$(call cover,./internal/streamproxy,85)
+	$(call cover,./...,80)
 
 build:
 	mkdir -p bin
@@ -34,11 +37,7 @@ build-darwin:
 	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o "$$tmp/sonos-darwin-arm64" ./cmd/sonos; \
 	lipo -create -output bin/sonos-darwin-universal "$$tmp/sonos-darwin-amd64" "$$tmp/sonos-darwin-arm64"
 
-lint:
-	golangci-lint run ./...
-
-ci: fmt-check coverage lint race
-	go vet ./...
+ci: lint vet coverage race
 
 docs-site:
 	node scripts/build-docs-site.mjs

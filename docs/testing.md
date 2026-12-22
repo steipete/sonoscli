@@ -15,19 +15,15 @@ Goals:
 
 ## Quick checks (automated)
 
-Run from repo root:
+Run `make ci` from the repo root. It runs the same checks as `.github/workflows/ci.yml`:
 
-- `pnpm -s build`
-- `pnpm -s format:check`
-- `pnpm -s test`
-- `pnpm -s lint`
-- `make ci`
-- Optional: `go test ./... -coverprofile=coverage.out -covermode=atomic && go tool cover -func=coverage.out | tail -n 1`
+- `make lint` runs `golangci-lint`, which also checks formatting. `make fmt` fixes it.
+- `make vet` vets the Windows build.
+- `make coverage` runs the tests and requires `80%` statement coverage in total and `85%` in the stream proxy package.
+- `make race` runs the tests with the race detector.
 
-Expected:
-- All commands exit `0`
-- CI should match `.github/workflows/ci.yml` (`gofmt`, coverage, `golangci-lint`, race tests, `go vet`)
-- CI enforces a minimum total coverage of `75%` (statement coverage across `./...`) and a focused `85%` floor for the stream proxy package.
+CLI tests run real commands through the root command against the in-memory household in `internal/cli/household_test.go`. Tests never contact real speakers.
+
 - The main CI job uses the preferred Go 1.27.5 toolchain from `go.mod`. A separate job tests the Go 1.26.0 source minimum with automatic toolchain switching disabled. Docker and release builds use the same patched toolchain.
 - To verify release builds without publishing or creating tags, dispatch `release-unified.yml` on `main` with the current version and `dry_run: true`.
 

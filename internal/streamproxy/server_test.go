@@ -969,6 +969,15 @@ func TestWriteICYShortAndWriteError(t *testing.T) {
 		t.Fatalf("written=%d body=%q", written, buf.String())
 	}
 
+	// Metadata follows every full interval, also when the source ends right there.
+	buf.Reset()
+	audio := strings.Repeat("a", ICYMetaInterval)
+	meta := string(icyBlock("Title", "https://example.com"))
+	written, err = writeICY(&buf, strings.NewReader(audio+audio), "Title", "https://example.com")
+	if err != nil || written != 2*ICYMetaInterval || buf.String() != audio+meta+audio+meta {
+		t.Fatalf("written=%d err=%v length=%d", written, err, buf.Len())
+	}
+
 	written, err = writeICY(errWriter{}, strings.NewReader("short"), "Title", "https://example.com")
 	if err == nil {
 		t.Fatalf("expected write error")

@@ -11,35 +11,19 @@ const ICYMetaInterval = 8192
 
 func writeICY(w io.Writer, r io.Reader, title, sourceURL string) (int64, error) {
 	meta := icyBlock(title, sourceURL)
-	buf := make([]byte, ICYMetaInterval)
-	remaining := ICYMetaInterval
 	var written int64
 	for {
-		n, err := r.Read(buf[:remaining])
-		if n > 0 {
-			count, writeErr := w.Write(buf[:n])
-			written += int64(count)
-			if writeErr != nil {
-				return written, writeErr
-			}
-			if count != n {
-				return written, io.ErrShortWrite
-			}
-			remaining -= n
-			if remaining == 0 {
-				if _, writeErr := w.Write(meta); writeErr != nil {
-					return written, writeErr
-				}
-				remaining = ICYMetaInterval
-			}
-		}
-		if err == nil {
-			continue
-		}
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		n, err := io.CopyN(w, r, ICYMetaInterval)
+		written += n
+		if errors.Is(err, io.EOF) {
 			return written, nil
 		}
-		return written, err
+		if err != nil {
+			return written, err
+		}
+		if _, err := w.Write(meta); err != nil {
+			return written, err
+		}
 	}
 }
 

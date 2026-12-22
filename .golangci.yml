@@ -10,12 +10,18 @@ linters:
   enable:
     - errcheck
     - bodyclose
+    - contextcheck
     - copyloopvar
     - durationcheck
     - errchkjson
     - errorlint
+    - forcetypeassert
+    - gochecknoglobals # no swappable package state; pass dependencies in
+    - gocognit
     - nilerr
     - nilnesserr
+    - noctx
+    - nolintlint
     - gosec
     - govet
     - ineffassign
@@ -23,14 +29,25 @@ linters:
     - modernize
     - staticcheck
     - unconvert
+    - unparam
     - unused
     - usestdlibvars
     - wastedassign
+  settings:
+    gocognit:
+      min-complexity: 20
+    nolintlint:
+      require-explanation: true
+      require-specific: true
   exclusions:
     rules:
       - path: _test\.go
         linters:
+          - forcetypeassert
+          - gochecknoglobals
+          - gocognit
           - gosec
+          - noctx
 
 formatters:
   enable:

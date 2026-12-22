@@ -4,13 +4,12 @@
   "description": "Go-based Sonos CLI (pnpm helper scripts)",
   "scripts": {
     "sonos": "./scripts/sonos.sh",
-    "build": "mkdir -p bin && go build -o bin/sonos ./cmd/sonos",
-    "test": "go test ./...",
+    "build": "make build",
+    "test": "make test",
     "coverage": "make coverage",
-    "format": "gofmt -w .",
-    "format:check": "test -z \"$(gofmt -l .)\"",
-    "lint": "golangci-lint run ./...",
+    "format": "make fmt",
+    "lint": "make lint",
     "ci": "make ci",
-    "docs:site": "node scripts/build-docs-site.mjs"
+    "docs:site": "make docs-site"
   }
 }

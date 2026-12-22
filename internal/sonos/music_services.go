@@ -1,10 +1,10 @@
 package sonos
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 )
@@ -34,7 +34,7 @@ type MusicServiceDescriptor struct {
 }
 
 func (c *Client) ListAvailableServices(ctx context.Context) ([]MusicServiceDescriptor, error) {
-	resp, err := c.soapCall(ctx, controlMusicServices, urnMusicServices, "ListAvailableServices", nil)
+	resp, err := c.soapCall(ctx, controlMusicServices, urnMusicServices, "ListAvailableServices")
 	if err != nil {
 		return nil, err
 	}
@@ -58,20 +58,20 @@ type serviceElement struct {
 	ContainerType string `xml:"ContainerType,attr"`
 	Capabilities  string `xml:"Capabilities,attr"`
 
-	Policy *struct {
+	Policy struct {
 		Auth string `xml:"Auth,attr"`
 	} `xml:"Policy"`
 
-	Presentation *struct {
-		Strings *struct {
+	Presentation struct {
+		Strings struct {
 			URI string `xml:"Uri,attr"`
 		} `xml:"Strings"`
-		PresentationMap *struct {
+		PresentationMap struct {
 			URI string `xml:"Uri,attr"`
 		} `xml:"PresentationMap"`
 	} `xml:"Presentation"`
 
-	Manifest *struct {
+	Manifest struct {
 		URI string `xml:"Uri,attr"`
 	} `xml:"Manifest"`
 }
@@ -87,54 +87,30 @@ func parseServiceDescriptorListXML(payload string) ([]MusicServiceDescriptor, er
 		if id == "" {
 			continue
 		}
-		serviceType := ""
-		if n, err := strconv.Atoi(id); err == nil {
-			serviceType = strconv.Itoa(n*256 + 7)
-		}
-
-		var auth MusicServiceAuthType
-		if s.Policy != nil {
-			auth = MusicServiceAuthType(strings.TrimSpace(s.Policy.Auth))
-		}
-		if auth == "" {
-			auth = MusicServiceAuthAnonymous
-		}
-
-		pmapURI := ""
-		stringsURI := ""
-		if s.Presentation != nil {
-			if s.Presentation.PresentationMap != nil {
-				pmapURI = strings.TrimSpace(s.Presentation.PresentationMap.URI)
-			}
-			if s.Presentation.Strings != nil {
-				stringsURI = strings.TrimSpace(s.Presentation.Strings.URI)
-			}
-		}
-
-		manifestURI := ""
-		if s.Manifest != nil {
-			manifestURI = strings.TrimSpace(s.Manifest.URI)
-		}
-
 		d := MusicServiceDescriptor{
 			ID:                 id,
-			Name:               strings.TrimSpace(s.Name),
+			Name:               cmp.Or(strings.TrimSpace(s.Name), "Service "+id),
 			Version:            strings.TrimSpace(s.Version),
 			URI:                strings.TrimSpace(s.URI),
 			SecureURI:          strings.TrimSpace(s.SecureURI),
 			Capabilities:       strings.TrimSpace(s.Capabilities),
 			ContainerType:      strings.TrimSpace(s.ContainerType),
-			Auth:               auth,
-			ServiceType:        serviceType,
-			PresentationMapURI: pmapURI,
-			StringsURI:         stringsURI,
-			ManifestURI:        manifestURI,
+			Auth:               cmp.Or(MusicServiceAuthType(strings.TrimSpace(s.Policy.Auth)), MusicServiceAuthAnonymous),
+			ServiceType:        serviceTypeForID(id),
+			PresentationMapURI: strings.TrimSpace(s.Presentation.PresentationMap.URI),
+			StringsURI:         strings.TrimSpace(s.Presentation.Strings.URI),
+			ManifestURI:        strings.TrimSpace(s.Manifest.URI),
 		}
 
-		if d.Name == "" {
-			d.Name = fmt.Sprintf("Service %s", d.ID)
-		}
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+func serviceTypeForID(id string) string {
+	n, err := strconv.Atoi(id)
+	if err != nil {
+		return ""
+	}
+	return strconv.Itoa(n*256 + 7)
 }

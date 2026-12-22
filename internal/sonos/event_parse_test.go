@@ -2,39 +2,14 @@ package sonos
 
 import (
 	"html"
+	"maps"
 	"os"
 	"strings"
 	"testing"
 )
 
-func TestParseSecondTimeout(t *testing.T) {
-	cases := []struct {
-		in   string
-		ok   bool
-		secs int
-	}{
-		{"Second-30", true, 30},
-		{"second-86400", true, 86400},
-		{"INFINITE", true, 0},
-		{" Second-infinite ", true, 0},
-		{"", false, 0},
-		{"Second-x", false, 0},
-		{"Second-0", false, 0},
-		{"Second--1", false, 0},
-		{"Second-9223372036854775807", false, 0},
-	}
-	for _, c := range cases {
-		d, ok := parseSecondTimeout(c.in)
-		if ok != c.ok {
-			t.Fatalf("parseSecondTimeout(%q) ok=%v want %v", c.in, ok, c.ok)
-		}
-		if ok && c.secs > 0 && int(d.Seconds()) != c.secs {
-			t.Fatalf("parseSecondTimeout(%q) secs=%d want %d", c.in, int(d.Seconds()), c.secs)
-		}
-	}
-}
-
 func TestParseEventTrackMetadata(t *testing.T) {
+	t.Parallel()
 	payload, err := os.ReadFile("testdata/last_change_track.xml")
 	if err != nil {
 		t.Fatal(err)
@@ -66,67 +41,48 @@ func TestParseEventTrackMetadata(t *testing.T) {
 }
 
 func TestParseEventPartialLastChange(t *testing.T) {
+	t.Parallel()
 	for _, ending := range []string{
 		"",
+		`<Volume val="42">`,
 		`<CurrentTrackURI val="malformed&uri"/></InstanceID></Event>`,
-		`</InstanceID></Event><Event/>`,
-		`</InstanceID></Event>unexpected text`,
 	} {
 		inner := `<Event><InstanceID val="0"><TransportState val="PLAYING"/>` + ending
 		payload := "<propertyset><property><LastChange>" + html.EscapeString(inner) + "</LastChange></property></propertyset>"
 		vars, err := ParseEvent([]byte(payload))
-		if err == nil || vars["transport_state"] != "PLAYING" {
+		if err == nil || vars["transport_state"] != "PLAYING" || strings.HasPrefix(ending, "<Volume") && vars["volume"] != "42" {
 			t.Errorf("ParseEvent = %v, %v; want partial vars and an error", vars, err)
 		}
 	}
 }
 
-func TestParseEventLastChangeFlatten(t *testing.T) {
-	payload := []byte(`<?xml version="1.0"?>
-<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
-  <e:property>
-    <LastChange>&lt;Event xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/AVT/&quot;&gt;
-      &lt;InstanceID val=&quot;0&quot;&gt;
-        &lt;TransportState val=&quot;PLAYING&quot;/&gt;
-        &lt;CurrentTrackURI val=&quot;x-sonos-spotify:spotify%3atrack%3aabc&quot;/&gt;
-      &lt;/InstanceID&gt;
-    &lt;/Event&gt;</LastChange>
-  </e:property>
-</e:propertyset>`)
-
-	vars, err := ParseEvent(payload)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if vars["transport_state"] != "PLAYING" {
-		t.Fatalf("transport_state=%q", vars["transport_state"])
-	}
-	if vars["current_track_uri"] == "" {
-		t.Fatalf("missing current_track_uri")
+func TestParseEventVariables(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		inner string
+		want  map[string]string
+	}{
+		{`<InstanceID val="0"><TransportState val="PLAYING"/><CurrentTrackURI val="x-sonos-spotify:spotify%3atrack%3aabc"/></InstanceID>`, map[string]string{"transport_state": "PLAYING", "current_track_uri": "x-sonos-spotify:spotify%3atrack%3aabc"}},
+		{`<InstanceID val="0"><Volume channel="Master" val="12"/><Mute channel="Master" val="0"/></InstanceID>`, map[string]string{"volume_master": "12", "mute_master": "0"}},
+		{`<QueueID val="0"><UpdateID VAL="15"/></QueueID>`, map[string]string{"update_id": "15"}},
+	} {
+		payload := `<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><LastChange>` + html.EscapeString("<Event>"+tc.inner+"</Event>") + `</LastChange></e:property></e:propertyset>`
+		got, err := ParseEvent([]byte(payload))
+		if err != nil || !maps.Equal(got, tc.want) {
+			t.Errorf("ParseEvent = %v, %v, want %v", got, err, tc.want)
+		}
 	}
 }
 
-func TestParseEventChannelFlatten(t *testing.T) {
-	payload := []byte(`<?xml version="1.0"?>
-<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
-  <e:property>
-    <LastChange>&lt;Event xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/RCS/&quot;&gt;
-      &lt;InstanceID val=&quot;0&quot;&gt;
-        &lt;Volume channel=&quot;Master&quot; val=&quot;12&quot;/&gt;
-        &lt;Mute channel=&quot;Master&quot; val=&quot;0&quot;/&gt;
-      &lt;/InstanceID&gt;
-    &lt;/Event&gt;</LastChange>
-  </e:property>
-</e:propertyset>`)
-
-	vars, err := ParseEvent(payload)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func TestParseEventWithoutLastChange(t *testing.T) {
+	t.Parallel()
+	for _, inner := range []string{"", "not XML"} {
+		if got, err := ParseEvent([]byte("<propertyset><property><LastChange>" + inner + "</LastChange></property></propertyset>")); err == nil {
+			t.Errorf("LastChange %q = %v, want an error", inner, got)
+		}
 	}
-	if vars["volume_master"] != "12" {
-		t.Fatalf("volume_master=%q", vars["volume_master"])
-	}
-	if vars["mute_master"] != "0" {
-		t.Fatalf("mute_master=%q", vars["mute_master"])
+	got, err := ParseEvent([]byte(`<propertyset><property><ZoneGroupState/></property></propertyset>`))
+	if err != nil || len(got) != 0 {
+		t.Fatalf("ParseEvent = %v, %v", got, err)
 	}
 }

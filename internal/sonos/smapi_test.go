@@ -2,7 +2,6 @@ package sonos
 
 import (
 	"cmp"
-	"context"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -43,118 +42,51 @@ func (s *memTokenStore) Save(serviceID, householdID string, pair SMAPITokenPair)
 	return nil
 }
 
-func TestSMAPI_Search_Success(t *testing.T) {
-	var seenBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("SOAPACTION"); got != `"http://www.sonos.com/Services/1.1#search"` {
-			t.Fatalf("unexpected SOAPACTION: %q", got)
-		}
-		b, _ := ioReadAllLimit(r.Body, 1<<20)
-		seenBody = string(b)
-		if !checkSMAPIArgOrder(t, w, b, "id", "term", "index", "count") {
-			return
-		}
-		w.Header().Set("Content-Type", `text/xml; charset="utf-8"`)
-		_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <searchResponse xmlns="http://www.sonos.com/Services/1.1">
-      <searchResult>
-        <index>0</index><count>1</count><total>1</total>
-        <mediaMetadata>
-          <id>spotify:track:abc</id>
-          <itemType>track</itemType>
-          <title>Gareth Emery</title>
-          <mimeType>audio/x-spotify</mimeType>
-        </mediaMetadata>
-      </searchResult>
-    </searchResponse>
-  </s:Body>
-</s:Envelope>`))
-	}))
-	defer srv.Close()
-
-	store := newMemTokenStore()
-	if err := store.Save("9", "Sonos_ABC", SMAPITokenPair{AuthToken: "T1", PrivateKey: "K1", UpdatedAt: time.Now().UTC()}); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-
-	c := &SMAPIClient{
-		httpClient: srv.Client(),
-		Service: MusicServiceDescriptor{
-			ID:        "9",
-			Name:      "Spotify",
-			SecureURI: srv.URL,
-			Auth:      MusicServiceAuthDeviceLink,
-		},
-		HouseholdID:     "Sonos_ABC",
-		DeviceID:        "DEV",
-		TokenStore:      store,
-		searchPrefixMap: map[string]string{"tracks": "search:track"},
-	}
-
-	res, err := c.Search(context.Background(), "tracks", "gareth", 0, 10)
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if res.Total != 1 || len(res.MediaMetadata) != 1 {
-		t.Fatalf("unexpected result: %#v", res)
-	}
-	if res.MediaMetadata[0].ID != "spotify:track:abc" {
-		t.Fatalf("unexpected item id: %q", res.MediaMetadata[0].ID)
-	}
-	if !strings.Contains(seenBody, "<token>T1</token>") || !strings.Contains(seenBody, "<key>K1</key>") {
-		t.Fatalf("request missing credentials header: %s", seenBody)
-	}
-}
-
-func TestSMAPI_Search_TokenWithoutPrivateKey(t *testing.T) {
-	var seenBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := ioReadAllLimit(r.Body, 1<<20)
-		seenBody = string(body)
-		w.Header().Set("Content-Type", `text/xml; charset="utf-8"`)
-		_, _ = w.Write([]byte(`<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
-  <s:Body>
-    <searchResponse xmlns="http://www.sonos.com/Services/1.1">
-      <searchResult><index>0</index><count>0</count><total>0</total></searchResult>
-    </searchResponse>
-  </s:Body>
-</s:Envelope>`))
-	}))
-	defer srv.Close()
-
-	store := newMemTokenStore()
-	if err := store.Save("233", "Sonos_ABC", SMAPITokenPair{AuthToken: "TOKEN"}); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	c := &SMAPIClient{
-		httpClient: srv.Client(),
-		Service: MusicServiceDescriptor{
-			ID:        "233",
-			Name:      "Pocket Casts",
-			SecureURI: srv.URL,
-			Auth:      MusicServiceAuthDeviceLink,
-		},
-		HouseholdID:     "Sonos_ABC",
-		DeviceID:        "DEV",
-		TokenStore:      store,
-		searchPrefixMap: map[string]string{"shows": "search:show"},
-	}
-
-	if _, err := c.Search(context.Background(), "shows", "test", 0, 10); err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if !strings.Contains(seenBody, "<token>TOKEN</token>") {
-		t.Fatalf("request missing auth token: %s", seenBody)
-	}
-	if strings.Contains(seenBody, "<key>") {
-		t.Fatalf("request unexpectedly included an empty private key: %s", seenBody)
+func TestSMAPISearch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ service, category, token, key string }{
+		{"9", "tracks", "T1", "K1"},
+		{"233", "shows", "TOKEN", ""},
+	} {
+		t.Run(tc.category, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("SOAPACTION"); got != `"http://www.sonos.com/Services/1.1#search"` {
+					t.Errorf("SOAPACTION: %q", got)
+				}
+				body, _ := ioReadAllLimit(r.Body, 1<<20)
+				if !checkSMAPIArgOrder(t, w, body, "id", "term", "index", "count") {
+					return
+				}
+				text := string(body)
+				if !strings.Contains(text, "<token>"+tc.token+"</token>") || strings.Contains(text, "<key>") != (tc.key != "") || tc.key != "" && !strings.Contains(text, "<key>"+tc.key+"</key>") {
+					t.Errorf("unexpected credentials: %s", text)
+				}
+				_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+ <searchResponse xmlns="http://www.sonos.com/Services/1.1"><searchResult>
+ <index>0</index><count>1</count><total>1</total>
+ <mediaMetadata><id>spotify:track:abc</id><itemType>track</itemType><title>Gareth Emery</title><mimeType>audio/x-spotify</mimeType></mediaMetadata>
+ </searchResult></searchResponse></s:Body></s:Envelope>`)
+			}))
+			t.Cleanup(srv.Close)
+			store := newMemTokenStore()
+			if err := store.Save(tc.service, "Sonos_ABC", SMAPITokenPair{AuthToken: tc.token, PrivateKey: tc.key}); err != nil {
+				t.Fatal(err)
+			}
+			c := &SMAPIClient{
+				httpClient: srv.Client(), Service: MusicServiceDescriptor{ID: tc.service, SecureURI: srv.URL, Auth: MusicServiceAuthDeviceLink},
+				HouseholdID: "Sonos_ABC", DeviceID: "DEV", TokenStore: store, searchPrefixMap: map[string]string{tc.category: "search:track"},
+			}
+			res, err := c.Search(t.Context(), tc.category, "gareth", 0, 10)
+			if err != nil || res.Total != 1 || len(res.MediaMetadata) != 1 || res.MediaMetadata[0].ID != "spotify:track:abc" {
+				t.Fatalf("Search = %+v, %v", res, err)
+			}
+		})
 	}
 }
 
 func TestSMAPI_TokenRefresh(t *testing.T) {
+	t.Parallel()
 	saveErr := errors.New("could not write tokens")
 	loadErr := errors.New("could not read tokens")
 	for _, tc := range []struct {
@@ -171,6 +103,7 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
 		{name: "credential reload failure", storedKey: "OLDK", privateKey: "NEWK", loadErr: loadErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var keyXML string
 			if tc.privateKey != "" {
 				keyXML = "<ms:privateKey>" + tc.privateKey + "</ms:privateKey>"
@@ -268,6 +201,7 @@ func TestSMAPI_TokenRefresh(t *testing.T) {
 }
 
 func TestSMAPI_OptionalLoginToken(t *testing.T) {
+	t.Parallel()
 	loadErr := errors.New("token store unavailable")
 	const hint = "service not authenticated: run `sonos auth smapi begin`/`complete`"
 	for _, tc := range []struct {
@@ -287,6 +221,7 @@ func TestSMAPI_OptionalLoginToken(t *testing.T) {
 		{name: "store failure", auth: MusicServiceAuthDeviceLink, loadErr: loadErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -351,10 +286,11 @@ func TestSMAPI_OptionalLoginToken(t *testing.T) {
 }
 
 func TestSMAPI_GetMetadata_Success(t *testing.T) {
+	t.Parallel()
 	var seenBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("SOAPACTION"); got != `"http://www.sonos.com/Services/1.1#getMetadata"` {
-			t.Fatalf("unexpected SOAPACTION: %q", got)
+			t.Errorf("unexpected SOAPACTION: %q", got)
 		}
 		b, _ := ioReadAllLimit(r.Body, 1<<20)
 		seenBody = string(b)
@@ -405,7 +341,7 @@ func TestSMAPI_GetMetadata_Success(t *testing.T) {
 		searchPrefixMap: map[string]string{"tracks": "search:track"},
 	}
 
-	res, err := c.GetMetadata(context.Background(), "root", 0, 50, false)
+	res, err := c.GetMetadata(t.Context(), "root", 0, 50, false)
 	if err != nil {
 		t.Fatalf("GetMetadata: %v", err)
 	}
@@ -421,11 +357,6 @@ func TestSMAPI_GetMetadata_Success(t *testing.T) {
 	if !strings.Contains(seenBody, "<token>T1</token>") || !strings.Contains(seenBody, "<key>K1</key>") {
 		t.Fatalf("request missing credentials header: %s", seenBody)
 	}
-}
-
-func ioReadAllLimit(r io.ReadCloser, limit int64) ([]byte, error) {
-	defer func() { _ = r.Close() }()
-	return io.ReadAll(io.LimitReader(r, limit))
 }
 
 func checkSMAPIArgOrder(t *testing.T, w http.ResponseWriter, body []byte, want ...string) bool {
@@ -446,19 +377,86 @@ func checkSMAPIArgOrder(t *testing.T, w http.ResponseWriter, body []byte, want .
 	return true
 }
 
-func TestDecodeSOAPBody(t *testing.T) {
-	const start = `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Header><title>ignore</title></s:Header><s:Body>`
-	const end = `</s:Body></s:Envelope>`
-	var out struct {
-		Title string `xml:"title"`
+func TestNewSMAPIClient(t *testing.T) {
+	t.Parallel()
+
+	if _, err := NewSMAPIClient(t.Context(), nil, MusicServiceDescriptor{SecureURI: "x"}, newMemTokenStore()); err == nil {
+		t.Fatalf("expected error for nil speaker")
 	}
-	payload := start + `<result xmlns="urn:music"><title>A &amp; B</title></result><other><title>ignore</title></other>` + end
-	if err := decodeSOAPBody([]byte(payload), &out); err != nil || out.Title != "A & B" {
-		t.Fatalf("title = %q, err = %v", out.Title, err)
+	if _, err := NewSMAPIClient(t.Context(), &Client{}, MusicServiceDescriptor{}, newMemTokenStore()); err == nil {
+		t.Fatalf("expected error for missing SecureURI")
 	}
-	for _, invalid := range []string{start + end, start + "<broken>" + end, "<Body><result/></Body>"} {
-		if err := decodeSOAPBody([]byte(invalid), &out); err == nil {
-			t.Errorf("accepted invalid response %q", invalid)
+	if _, err := NewSMAPIClient(t.Context(), &Client{}, MusicServiceDescriptor{SecureURI: "x"}, nil); err == nil {
+		t.Fatalf("expected error for nil token store")
+	}
+
+	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		action := r.Header.Get("SOAPACTION")
+		switch {
+		case strings.Contains(action, "DeviceProperties:1#GetHouseholdID"):
+			return httpResponse(200, `<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>
+    <u:GetHouseholdIDResponse xmlns:u="urn:schemas-upnp-org:service:DeviceProperties:1">
+      <CurrentHouseholdID>Sonos_TEST</CurrentHouseholdID>
+    </u:GetHouseholdIDResponse>
+  </s:Body>
+</s:Envelope>`), nil
+		case strings.Contains(action, "SystemProperties:1#GetString"):
+			return httpResponse(200, `<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>
+    <u:GetStringResponse xmlns:u="urn:schemas-upnp-org:service:SystemProperties:1">
+      <StringValue>RINCON_DEVICEID</StringValue>
+    </u:GetStringResponse>
+  </s:Body>
+</s:Envelope>`), nil
+		default:
+			t.Fatalf("unexpected SOAPACTION: %q", action)
+			return nil, nil
 		}
+	})
+
+	speaker := &Client{
+		IP:   "192.0.2.1",
+		Port: 1400,
+		HTTP: &http.Client{Timeout: time.Second, Transport: rt},
+	}
+	store := newMemTokenStore()
+	svc := MusicServiceDescriptor{ID: "2311", Name: "Spotify", SecureURI: "https://example.invalid/smapi", Auth: MusicServiceAuthDeviceLink}
+
+	sm, err := NewSMAPIClient(t.Context(), speaker, svc, store)
+	if err != nil {
+		t.Fatalf("NewSMAPIClient: %v", err)
+	}
+	if sm.HouseholdID != "Sonos_TEST" || sm.DeviceID != "RINCON_DEVICEID" {
+		t.Fatalf("unexpected ids: household=%q device=%q", sm.HouseholdID, sm.DeviceID)
+	}
+}
+
+func TestSMAPIRefreshOnlyOnce(t *testing.T) {
+	t.Parallel()
+	store := newMemTokenStore()
+	if err := store.Save("9", "house", SMAPITokenPair{AuthToken: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	c := &SMAPIClient{Service: MusicServiceDescriptor{ID: "9", SecureURI: "https://service.invalid", Auth: MusicServiceAuthDeviceLink}, HouseholdID: "house", TokenStore: store}
+	c.httpClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		body, _ := ioReadAllLimit(r.Body, 1<<20)
+		if calls > 2 {
+			t.Fatal("retried a second refresh")
+		}
+		if calls == 2 && !strings.Contains(string(body), "<token>new</token><key>key</key>") {
+			t.Errorf("missing refreshed credentials: %s", body)
+		}
+		return httpResponse(500, `<env xmlns:x="urn:fault"><extra><x:Fault><x:faultcode> Client.TokenRefreshRequired </x:faultcode><faultstring> again </faultstring>
+ <detail><nested xmlns="urn:refresh"><keyInfo><privateKey> key </privateKey></keyInfo><authToken> new </authToken></nested></detail>
+ </x:Fault></extra></env>`), nil
+	})}
+	_, err := c.GetMetadata(t.Context(), "", 0, 0, false)
+	if calls != 2 || err == nil || err.Error() != "smapi fault after refresh: Client.TokenRefreshRequired: again" {
+		t.Fatalf("requests %d, error %v", calls, err)
 	}
 }

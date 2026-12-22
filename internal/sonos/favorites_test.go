@@ -1,9 +1,9 @@
 package sonos
 
 import (
-	"context"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +67,7 @@ func TestFavoritesListAndPlayFavorite(t *testing.T) {
 		},
 	}
 
-	page, err := c.ListFavorites(context.Background(), 0, 10)
+	page, err := c.ListFavorites(t.Context(), 0, 10)
 	if err != nil {
 		t.Fatalf("ListFavorites: %v", err)
 	}
@@ -75,12 +75,13 @@ func TestFavoritesListAndPlayFavorite(t *testing.T) {
 		t.Fatalf("unexpected favorites: %+v", page)
 	}
 
-	if err := c.PlayFavorite(context.Background(), page.Items[0].Item); err != nil {
+	if err := c.PlayFavorite(t.Context(), page.Items[0].Item); err != nil {
 		t.Fatalf("PlayFavorite: %v", err)
 	}
 }
 
 func TestPlayFavoriteContainerClearsQueueAndPlaysFromFirstNewTrack(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		uri        string
@@ -176,12 +177,12 @@ func TestPlayFavoriteContainerClearsQueueAndPlaysFromFirstNewTrack(t *testing.T)
 			}
 
 			fav := DIDLItem{Title: tc.name, URI: tc.uri}
-			if err := c.PlayFavorite(context.Background(), fav); err != nil {
+			if err := c.PlayFavorite(t.Context(), fav); err != nil {
 				t.Fatalf("PlayFavorite: %v", err)
 			}
 
 			want := []string{"RemoveAllTracksFromQueue", "AddURIToQueue", "SetAVTransportURI", "Seek", "Play"}
-			if strings.Join(actions, ",") != strings.Join(want, ",") {
+			if !slices.Equal(actions, want) {
 				t.Fatalf("actions = %v, want %v", actions, want)
 			}
 		})
@@ -189,6 +190,7 @@ func TestPlayFavoriteContainerClearsQueueAndPlaysFromFirstNewTrack(t *testing.T)
 }
 
 func TestFavoriteURIFromResMD(t *testing.T) {
+	t.Parallel()
 	f := DIDLItem{
 		ResMD: `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="x"><res>http://example.com/stream</res></item></DIDL-Lite>`,
 	}

@@ -1,7 +1,6 @@
 package sonos
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -62,7 +61,7 @@ func TestQueueListAndActions(t *testing.T) {
 		},
 	}
 
-	page, err := c.ListQueue(context.Background(), 0, 10)
+	page, err := c.ListQueue(t.Context(), 0, 10)
 	if err != nil {
 		t.Fatalf("ListQueue: %v", err)
 	}
@@ -70,19 +69,48 @@ func TestQueueListAndActions(t *testing.T) {
 		t.Fatalf("unexpected queue page: %+v", page)
 	}
 
-	if err := c.ClearQueue(context.Background()); err != nil {
+	if err := c.ClearQueue(t.Context()); err != nil {
 		t.Fatalf("ClearQueue: %v", err)
 	}
-	if err := c.RemoveQueuePosition(context.Background(), 0); err == nil {
+	if err := c.RemoveQueuePosition(t.Context(), 0); err == nil {
 		t.Fatalf("expected error for invalid position")
 	}
-	if err := c.RemoveQueuePosition(context.Background(), 1); err != nil {
+	if err := c.RemoveQueuePosition(t.Context(), 1); err != nil {
 		t.Fatalf("RemoveQueuePosition: %v", err)
 	}
-	if err := c.PlayQueuePosition(context.Background(), 0); err == nil {
+	if err := c.PlayQueuePosition(t.Context(), 0); err == nil {
 		t.Fatalf("expected error for invalid position")
 	}
 
-	// Not asserting network body here (covered by playFromQueueTrack tests).
-	_ = c.PlayQueuePosition(context.Background(), 1)
+	if err := c.PlayQueuePosition(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnqueueMissingPosition(t *testing.T) {
+	t.Parallel()
+	for _, service := range []string{"Spotify", "SMAPI"} {
+		t.Run(service, func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			c := &Client{IP: "192.0.2.1", HTTP: &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if !strings.Contains(r.Header.Get("SOAPACTION"), "#AddURIToQueue") {
+					t.Fatalf("unexpected request after enqueue: %s", r.URL)
+				}
+				return httpResponse(200, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:AddURIToQueueResponse/></s:Body></s:Envelope>`), nil
+			})}}
+			opts := EnqueueOptions{PlayNow: true}
+			var err error
+			if service == "Spotify" {
+				_, err = c.EnqueueSpotify(t.Context(), "spotify:track:abc123", opts)
+			} else {
+				_, err = c.EnqueueSMAPIItem(t.Context(), MusicServiceDescriptor{ID: "2311", Name: "Spotify"}, SMAPIItem{ID: "track-1", Title: "Song"}, opts)
+			}
+			const want = "playback was not started because the speaker did not report the new queue position; the track is already on the queue. Run sonos queue list, then sonos queue play <pos> for this speaker. Do not enqueue the track again"
+			if calls != 1 || err == nil || err.Error() != want {
+				t.Fatalf("calls %d, error %v", calls, err)
+			}
+		})
+	}
 }

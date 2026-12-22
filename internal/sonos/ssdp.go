@@ -27,11 +27,28 @@ type ssdpUDPConn interface {
 	Close() error
 }
 
-var ssdpListenUDP = func(network string, laddr *net.UDPAddr) (ssdpUDPConn, error) {
-	return net.ListenUDP(network, laddr)
+func ssdpDiscover(ctx context.Context, report func(ssdpResult), open func() (ssdpUDPConn, error)) error {
+	if err := ctx.Err(); err != nil {
+		return ssdpContextError(ctx)
+	}
+	conn, err := open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	return searchSSDP(ctx, conn, report)
 }
 
-func ssdpDiscover(ctx context.Context, report func(ssdpResult)) error {
+func ssdpContextError(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil
+	}
+	return ctx.Err()
+}
+
+func searchSSDP(ctx context.Context, conn ssdpUDPConn, report func(ssdpResult)) error {
 	payload := []byte(strings.Join([]string{
 		"M-SEARCH * HTTP/1.1",
 		"HOST: 239.255.255.250:1900",
@@ -41,26 +58,9 @@ func ssdpDiscover(ctx context.Context, report func(ssdpResult)) error {
 		"", "",
 	}, "\r\n"))
 
-	if err := ctx.Err(); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil
-		}
-		return err
-	}
-	conn, err := ssdpListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-
 	dst := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
 	nextSend := time.Now()
-	interval := 300 * time.Millisecond
-	if deadline, ok := ctx.Deadline(); ok {
-		interval = min(interval, deadline.Sub(nextSend)/3)
-	}
+	interval := ssdpInterval(ctx, nextSend)
 
 	var sends int
 	var sent bool
@@ -85,34 +85,44 @@ func ssdpDiscover(ctx context.Context, report func(ssdpResult)) error {
 		if sends == 3 {
 			nextSend = time.Time{}
 		}
-		if err := conn.SetReadDeadline(nextSend); err != nil {
+		if err := readSSDP(conn, nextSend, buf, report); err != nil {
 			if ctx.Err() != nil {
 				break
 			}
 			return err
-		}
-		n, _, err := conn.ReadFromUDP(buf)
-		if err != nil {
-			if ctx.Err() != nil {
-				break
-			}
-			var nerr net.Error
-			if errors.As(err, &nerr) && nerr.Timeout() {
-				continue
-			}
-			return err
-		}
-		if res, ok := parseSSDPResponse(buf[:n]); ok && res.Location != "" {
-			slog.Debug("ssdp: response", "location", res.Location, "usn", res.USN, "server", res.Server)
-			report(res)
 		}
 	}
-
-	if err := ctx.Err(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+	if err := ssdpContextError(ctx); err != nil {
 		return err
 	}
 	if !sent {
 		return sendErr
+	}
+	return nil
+}
+
+func ssdpInterval(ctx context.Context, start time.Time) time.Duration {
+	const interval = 300 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		return min(interval, deadline.Sub(start)/3)
+	}
+	return interval
+}
+
+func readSSDP(conn ssdpUDPConn, deadline time.Time, buf []byte, report func(ssdpResult)) error {
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	n, _, err := conn.ReadFromUDP(buf)
+	if err != nil {
+		if nerr, ok := errors.AsType[net.Error](err); ok && nerr.Timeout() {
+			return nil
+		}
+		return err
+	}
+	if res, ok := parseSSDPResponse(buf[:n]); ok && res.Location != "" {
+		slog.Debug("ssdp: response", "location", res.Location, "usn", res.USN, "server", res.Server)
+		report(res)
 	}
 	return nil
 }

@@ -47,7 +47,7 @@ See [Discovery](discovery.md) for the SSDP details.
 
 `internal/sonos` ships a minimal SOAP client that:
 
-- Formats request envelopes for `urn:schemas-upnp-org:service:*` actions.
+- Formats request envelopes for `urn:schemas-upnp-org:service:*` actions, with arguments in the order the speaker declares them. SMAPI requests use the same writer.
 - Sends them with the right `SOAPAction` header.
 - Uses HTTP tracing to decide whether a timed-out mutation can be replayed via curl. Reads can use the fallback after sending.
 - Parses response envelopes into Go structs per action.

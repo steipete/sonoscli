@@ -1,6 +1,10 @@
 package sonos
 
-import "testing"
+import (
+	"slices"
+	"testing"
+	"time"
+)
 
 func TestParseDIDLItems_Minimal(t *testing.T) {
 	t.Parallel()
@@ -60,5 +64,35 @@ func TestParseDIDLItems_ResMD(t *testing.T) {
 	}
 	if items[0].ResMD[0] != '<' {
 		t.Fatalf("expected unescaped resMD, got: %q", items[0].ResMD)
+	}
+}
+
+func TestDIDLWireFormat(t *testing.T) {
+	t.Parallel()
+	const header = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">`
+	const desc = `<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">`
+	for _, tc := range []struct{ name, got, item string }{
+		{"radio", BuildRadioMeta(" A&B "), `<item id="R:0/0/0" parentID="R:0/0" restricted="true"><dc:title>A&amp;B</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class>` + desc + "SA_RINCON65031_"},
+		{"stream", BuildStreamProxyMeta("", " A&B "), `<item id="sonoscli:stream" parentID="sonoscli" restricted="true"><dc:title>Sonos CLI</dc:title><dc:creator>A&amp;B</dc:creator><upnp:class>object.item.audioItem.audioBroadcast</upnp:class>` + desc + "Sonos CLI"},
+		{"track", BuildStreamProxyTrackMeta(" A ", "", "http://x?a&b", 61234*time.Millisecond), `<item id="sonoscli:track" parentID="sonoscli" restricted="true"><dc:title>A</dc:title><dc:creator>Sonos CLI</dc:creator><upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="http-get:*:audio/mpeg:*" duration="0:01:01.234">http://x?a&amp;b</res>` + desc + "Sonos CLI"},
+		{"spotify", buildShareDIDL(`a"b`, "<X>", "object.item", 2311), `<item id="a&#34;b" parentID="-1" restricted="true"><dc:title>&lt;X&gt;</dc:title><upnp:class>object.item</upnp:class>` + desc + "SA_RINCON2311_X_#Svc2311-0-Token"},
+		{"smapi", buildSMAPIDIDL("123", "x&y", "a&b"), `<item id="123" parentID="DUMMY" restricted="true"><dc:title>DUMMY</dc:title><res protocolInfo="DUMMY">x&amp;y</res><upnp:class>object.item</upnp:class>` + desc + "a&amp;b"},
+	} {
+		if want := header + tc.item + "</desc></item></DIDL-Lite>"; tc.got != want {
+			t.Errorf("%s got %s, want %s", tc.name, tc.got, want)
+		}
+	}
+}
+
+func TestDIDLFieldOrder(t *testing.T) {
+	t.Parallel()
+	items, err := ParseDIDLItems(`<DIDL-Lite xmlns:x="urn:metadata">
+ <container ID=" 1 "><x:Title> </x:Title><title> First </title><title>Second</title>
+ <creator> A </creator><artist>B</artist><desc id="other">wrong</desc><desc id="cdudn"> svc </desc></container>
+ <ITEM id="2"><x:ARTIST>A</x:ARTIST><creator>B</creator><RES> </RES><Res> URI </Res><res>skip</res></ITEM>
+ <container id="3"><x:album> Album </x:album><AlbumArtURI> art </AlbumArtURI></container></DIDL-Lite>`)
+	want := []DIDLItem{{ID: "1", Title: "First", Artist: "A", serviceDesc: "svc"}, {ID: "2", Artist: "A", URI: "URI"}, {ID: "3", Album: "Album", AlbumArtURI: "art"}}
+	if err != nil || !slices.Equal(items, want) {
+		t.Fatalf("items = %+v, %v", items, err)
 	}
 }

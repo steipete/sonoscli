@@ -13,28 +13,21 @@ type BrowseResponse struct {
 }
 
 func (c *Client) Browse(ctx context.Context, objectID string, start, count int) (BrowseResponse, error) {
-	resp, err := c.soapCall(ctx, controlContentDirectory, urnContentDirectory, "Browse", map[string]string{
-		"ObjectID":       objectID,
-		"BrowseFlag":     "BrowseDirectChildren",
-		"Filter":         "*",
-		"StartingIndex":  strconv.Itoa(start),
-		"RequestedCount": strconv.Itoa(count),
-		"SortCriteria":   "",
-	})
+	resp, err := c.soapCall(ctx, controlContentDirectory, urnContentDirectory, "Browse",
+		soapArg{"ObjectID", objectID},
+		soapArg{"BrowseFlag", "BrowseDirectChildren"},
+		soapArg{"Filter", "*"},
+		soapArg{"StartingIndex", strconv.Itoa(start)},
+		soapArg{"RequestedCount", strconv.Itoa(count)},
+		soapArg{"SortCriteria", ""})
 	if err != nil {
 		return BrowseResponse{}, err
 	}
 
 	out := BrowseResponse{Result: resp["Result"]}
-	if v, err := strconv.Atoi(resp["NumberReturned"]); err == nil {
-		out.NumberReturned = v
-	}
-	if v, err := strconv.Atoi(resp["TotalMatches"]); err == nil {
-		out.TotalMatches = v
-	}
-	if v, err := strconv.Atoi(resp["UpdateID"]); err == nil {
-		out.UpdateID = v
-	}
+	out.NumberReturned, _ = strconv.Atoi(resp["NumberReturned"])
+	out.TotalMatches, _ = strconv.Atoi(resp["TotalMatches"])
+	out.UpdateID, _ = strconv.Atoi(resp["UpdateID"])
 	return out, nil
 }
 
@@ -51,9 +44,7 @@ type ContentPage struct {
 }
 
 func (c *Client) listContent(ctx context.Context, objectID string, start, count int) (ContentPage, error) {
-	if start < 0 {
-		start = 0
-	}
+	start = max(start, 0)
 	if count <= 0 {
 		count = 100
 	}

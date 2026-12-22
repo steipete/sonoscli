@@ -84,13 +84,6 @@ func encodeSpotifyID(canonical string) string {
 	return strings.ReplaceAll(canonical, ":", "%3a")
 }
 
-type EnqueueOptions struct {
-	Title    string
-	AsNext   bool
-	PlayNow  bool
-	Position int // 0 = append
-}
-
 func (c *Client) EnqueueSpotify(ctx context.Context, input string, opts EnqueueOptions) (int, error) {
 	ref, ok := ParseSpotifyRef(input)
 	if !ok {
@@ -104,11 +97,9 @@ func (c *Client) EnqueueSpotify(ctx context.Context, input string, opts EnqueueO
 		return 0, fmt.Errorf("unsupported Spotify kind: %s", ref.Kind)
 	}
 
-	title := opts.Title
-
 	var lastErr error
 	for _, serviceNum := range ref.ServiceNums {
-		meta := buildShareDIDL(itemIDKey+ref.EncodedID, title, itemClass, serviceNum)
+		meta := buildShareDIDL(itemIDKey+ref.EncodedID, opts.Title, itemClass, serviceNum)
 		for _, enqueuedURI := range spotifyEnqueueURIs(ref.Kind, ref.EncodedID, serviceNum, uriPrefixes) {
 			slog.Debug("spotify: AddURIToQueue", "uri", enqueuedURI, "metadata", meta)
 			first, err := c.AddURIToQueue(ctx, enqueuedURI, meta, desiredPos, opts.AsNext)
@@ -121,12 +112,7 @@ func (c *Client) EnqueueSpotify(ctx context.Context, input string, opts EnqueueO
 				lastErr = err
 				continue
 			}
-			if opts.PlayNow {
-				if err := c.startEnqueuedPlayback(ctx, first); err != nil {
-					return first, err
-				}
-			}
-			return first, nil
+			return c.finishEnqueue(ctx, first, opts.PlayNow)
 		}
 	}
 	if lastErr == nil {
@@ -171,11 +157,5 @@ func buildShareDIDL(itemID, title, itemClass string, serviceNum int) string {
 	// desc: SA_RINCON{sn}_X_#Svc{sn}-0-Token
 	desc := fmt.Sprintf("SA_RINCON%d_X_#Svc%d-0-Token", serviceNum, serviceNum)
 
-	return fmt.Sprintf(
-		`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="%s" parentID="-1" restricted="true"><dc:title>%s</dc:title><upnp:class>%s</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">%s</desc></item></DIDL-Lite>`,
-		xmlEscapeText(itemID),
-		xmlEscapeText(title),
-		xmlEscapeText(itemClass),
-		xmlEscapeText(desc),
-	)
+	return buildDIDL(itemID, "-1", title, `<upnp:class>`+xmlEscapeText(itemClass)+`</upnp:class>`, desc)
 }

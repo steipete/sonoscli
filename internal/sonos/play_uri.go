@@ -1,6 +1,7 @@
 package sonos
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -33,33 +34,21 @@ func BuildRadioMeta(title string) string {
 }
 
 func buildRadioDIDL(id, parentID, title, desc string) string {
-	return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
-		`<item id="` + xmlEscapeAttr(id) + `" parentID="` + xmlEscapeAttr(parentID) + `" restricted="true">` +
-		`<dc:title>` + xmlEscapeText(title) + `</dc:title>` +
-		`<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>` +
-		`<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">` + xmlEscapeText(desc) + `</desc>` +
-		`</item></DIDL-Lite>`
+	return buildDIDL(id, parentID, title, `<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>`, desc)
+}
+
+func proxyDIDL(id, title, provider, class, res string) string {
+	title = cmp.Or(strings.TrimSpace(title), "Sonos CLI")
+	provider = cmp.Or(strings.TrimSpace(provider), "Sonos CLI")
+	content := `<dc:creator>` + xmlEscapeText(provider) + `</dc:creator><upnp:class>object.item.audioItem.` + class + `</upnp:class>` + res
+	return buildDIDL("sonoscli:"+id, "sonoscli", title, content, "Sonos CLI")
 }
 
 // BuildStreamProxyMeta builds DIDL metadata for sonoscli-managed proxy streams.
 // Sonos tends to treat x-rincon-mp3radio streams as station-like sources; the
 // stream's ICY metadata carries the currently playing title.
 func BuildStreamProxyMeta(title, provider string) string {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		title = "Sonos CLI"
-	}
-	provider = strings.TrimSpace(provider)
-	if provider == "" {
-		provider = "Sonos CLI"
-	}
-	return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
-		`<item id="sonoscli:stream" parentID="sonoscli" restricted="true">` +
-		`<dc:title>` + xmlEscapeText(title) + `</dc:title>` +
-		`<dc:creator>` + xmlEscapeText(provider) + `</dc:creator>` +
-		`<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>` +
-		`<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">Sonos CLI</desc>` +
-		`</item></DIDL-Lite>`
+	return proxyDIDL("stream", title, provider, "audioBroadcast", "")
 }
 
 // BuildStreamProxyTrackMeta builds DIDL metadata for a single sonoscli-managed
@@ -69,42 +58,18 @@ func BuildStreamProxyMeta(title, provider string) string {
 // into the <res> element when non-zero so Sonos schedules the advance even
 // when the HTTP body has no Content-Length.
 func BuildStreamProxyTrackMeta(title, provider, uri string, duration time.Duration) string {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		title = "Sonos CLI"
-	}
-	provider = strings.TrimSpace(provider)
-	if provider == "" {
-		provider = "Sonos CLI"
-	}
 	res := `<res protocolInfo="http-get:*:audio/mpeg:*"`
 	if duration > 0 {
 		res += ` duration="` + xmlEscapeText(formatDIDLDuration(duration)) + `"`
 	}
 	res += `>` + xmlEscapeText(uri) + `</res>`
 
-	return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
-		`<item id="sonoscli:track" parentID="sonoscli" restricted="true">` +
-		`<dc:title>` + xmlEscapeText(title) + `</dc:title>` +
-		`<dc:creator>` + xmlEscapeText(provider) + `</dc:creator>` +
-		`<upnp:class>object.item.audioItem.musicTrack</upnp:class>` +
-		res +
-		`<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">Sonos CLI</desc>` +
-		`</item></DIDL-Lite>`
+	return proxyDIDL("track", title, provider, "musicTrack", res)
 }
 
 func formatDIDLDuration(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	total := int(d / time.Millisecond)
-	ms := total % 1000
-	totalSec := total / 1000
-	s := totalSec % 60
-	totalMin := totalSec / 60
-	m := totalMin % 60
-	h := totalMin / 60
-	return fmt.Sprintf("%d:%02d:%02d.%03d", h, m, s, ms)
+	ms := d.Milliseconds()
+	return fmt.Sprintf("%d:%02d:%02d.%03d", ms/3600000, ms/60000%60, ms/1000%60, ms%1000)
 }
 
 func (c *Client) PlayURI(ctx context.Context, uri, meta string) error {
